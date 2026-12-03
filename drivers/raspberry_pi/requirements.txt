@@ -1,0 +1,6 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+pigpio>=1.78
+Pillow>=10.0.0
+# Optional USB webcam fallback if not using Raspberry Pi CSI camera (Picamera2):
+# opencv-python-headless>=4.10.0

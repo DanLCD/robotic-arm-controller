@@ -17,6 +17,10 @@ constexpr float MAX_ANGLES[NUM_JOINTS] = {180.0f, 180.0f, 180.0f, 180.0f, 180.0f
 // Safe startup / Home pose in degrees
 constexpr float HOME_ANGLES[NUM_JOINTS] = {90.0f, 130.0f, 180.0f, 0.0f, 90.0f, 75.0f};
 
+// Per-joint PWM direction inversion (writes 180 - deg to servo when true)
+// J1 (Shoulder), J2 (Elbow), and J3 (Wrist Pitch) inverted to match re-assembled arm orientation
+constexpr bool INVERT_SERVO[NUM_JOINTS] = {false, true, true, true, false, false};
+
 // Motion & communication parameters
 constexpr float DEFAULT_SPEED_DPS = 45.0f;
 constexpr float MIN_SPEED_DPS = 5.0f;

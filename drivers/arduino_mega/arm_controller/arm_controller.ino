@@ -58,6 +58,9 @@ const char* stateToString(ArmState s) {
 void writeServos() {
   for (uint8_t i = 0; i < NUM_JOINTS; ++i) {
     int deg = (int)(currentAngles[i] + 0.5f);
+    if (INVERT_SERVO[i]) {
+      deg = 180 - deg;
+    }
     servos[i].write(deg);
   }
 }

@@ -86,8 +86,9 @@ class SerialMegaDriver(ArmDriver):
         self._last_error: str | None = None
 
     async def connect(self) -> None:
-        if self._running:
+        if self._running and self._serial is not None and self._serial.is_open:
             return
+        await self.disconnect()
         self._serial = await asyncio.to_thread(
             serial.Serial,
             self._port,
@@ -97,32 +98,52 @@ class SerialMegaDriver(ArmDriver):
         )
         # Arduino Mega resets on serial open; allow brief bootloader settle
         await asyncio.sleep(1.8)
+        try:
+            await asyncio.to_thread(self._serial.reset_input_buffer)
+            await asyncio.to_thread(self._serial.reset_output_buffer)
+        except Exception:
+            logger.debug("Could not flush buffers on %s", self._port)
         self._running = True
         self._state = "READY"
         self._reader_task = asyncio.create_task(self._read_loop())
 
-    async def disconnect(self) -> None:
-        self._running = False
-        if self._reader_task is not None:
-            self._reader_task.cancel()
+    async def _close_serial_handle(self) -> None:
+        ser = self._serial
+        self._serial = None
+        if ser is not None:
             try:
-                await self._reader_task
-            except asyncio.CancelledError:
-                pass
-            self._reader_task = None
-        if self._serial is not None:
-            try:
-                await asyncio.to_thread(self._serial.close)
+                await asyncio.to_thread(ser.close)
             except Exception:
                 logger.exception("Error closing serial port %s", self._port)
-            self._serial = None
+
+    async def disconnect(self) -> None:
+        self._running = False
+        task = self._reader_task
+        self._reader_task = None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        await self._close_serial_handle()
         self._state = "DISCONNECTED"
 
     async def _send_raw(self, payload: bytes) -> None:
-        if self._serial is None or not self._serial.is_open:
-            raise RuntimeError("Serial port is not connected")
+        if self._serial is None or not self._serial.is_open or self._state == "DISCONNECTED":
+            raise RuntimeError(f"Serial port {self._port} is disconnected; click Reconnect")
         async with self._write_lock:
-            await asyncio.to_thread(self._serial.write, payload)
+            if self._serial is None or not self._serial.is_open:
+                raise RuntimeError(f"Serial port {self._port} is disconnected; click Reconnect")
+            try:
+                await asyncio.to_thread(self._serial.write, payload)
+            except (serial.SerialTimeoutException, serial.SerialException, OSError) as exc:
+                logger.warning("Serial write failed on %s: %s", self._port, exc)
+                self._last_error = str(exc)
+                await self.disconnect()
+                raise RuntimeError(
+                    f"Serial write error on {self._port} ({exc}); port closed — click Reconnect"
+                ) from exc
 
     async def set_joints(self, angles: list[float], speed_dps: float) -> None:
         if self._state == "ESTOPPED":
@@ -177,8 +198,10 @@ class SerialMegaDriver(ArmDriver):
                 raise
             except Exception as exc:
                 logger.warning("Serial read error on %s: %s", self._port, exc)
-                self._state = "DISCONNECTED"
+                self._last_error = str(exc)
                 self._running = False
+                self._state = "DISCONNECTED"
+                await self._close_serial_handle()
                 break
 
     def _handle_frame(self, frame: str) -> None:

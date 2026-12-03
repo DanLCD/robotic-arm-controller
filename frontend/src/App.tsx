@@ -152,6 +152,7 @@ export function App() {
       <CameraPanel
         open={cameraOpen}
         available={telemetry?.camera_available ?? false}
+        streamUrl={telemetry?.camera_available ? '/api/camera/stream' : null}
         onClose={() => setCameraOpen(false)}
       />
     </div>

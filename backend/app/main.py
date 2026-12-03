@@ -4,8 +4,9 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import TypeAdapter, ValidationError
 
 from app.config import DEFAULT_JOINTS, JointConfig, settings
@@ -78,10 +79,11 @@ class ArmManager:
             else:
                 raise ValueError(f"Unsupported driver type: {driver_type}")
 
-            await new_driver.connect()
+            # Release the previous driver (and any OS COM port handle) BEFORE opening the new one
             old_driver = self.driver
-            self.driver = new_driver
             await old_driver.disconnect()
+            self.driver = new_driver
+            await new_driver.connect()
 
     async def handle_command(self, raw_data: str) -> StatusMessage | None:
         try:
@@ -176,6 +178,16 @@ async def get_camera_status() -> dict[str, Any]:
             "stream_url": manager.driver.camera.get_stream_url(),
         }
     return {"available": False, "stream_url": None}
+
+
+@app.get("/api/camera/stream")
+async def get_camera_stream() -> StreamingResponse:
+    if not isinstance(manager.driver, PiEdgeDriver) or not manager.driver.camera.is_available():
+        raise HTTPException(status_code=503, detail="Raspberry Pi camera stream is not available")
+    return StreamingResponse(
+        manager.driver.camera.stream_mjpeg(),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+    )
 
 
 @app.websocket("/ws/arm")

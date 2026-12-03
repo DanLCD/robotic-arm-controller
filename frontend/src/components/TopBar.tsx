@@ -23,7 +23,7 @@ interface TopBarProps {
   onControlModeChange: (mode: ControlMode) => void;
   onToggleCamera: () => void;
   onRefreshPorts: () => void;
-  onSwitchDriver: (driver: DriverType, port?: string) => void;
+  onSwitchDriver: (driver: DriverType, port?: string, piUrl?: string) => void;
   onHome: () => void;
   onEstop: () => void;
   onReset: () => void;
@@ -71,6 +71,23 @@ export function TopBar({
   onReset,
 }: TopBarProps) {
   const [selectedPort, setSelectedPort] = useState<string>(ports[0]?.device ?? '');
+  const [selectedMode, setSelectedMode] = useState<DriverType>(driver);
+  const [piUrl, setPiUrl] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('arm_pi_url') ?? 'raspberrypi.local:8001';
+    } catch {
+      return 'raspberrypi.local:8001';
+    }
+  });
+
+  const handlePiUrlChange = (val: string) => {
+    setPiUrl(val);
+    try {
+      window.localStorage.setItem('arm_pi_url', val);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   const statusDotColor = (() => {
     if (!connected || state === 'DISCONNECTED') return '#85858b';
@@ -87,7 +104,12 @@ export function TopBar({
     return 'Offline';
   })();
 
-  const effectivePort = selectedPort || ports[0]?.device || '';
+  const hasSelectedPort = ports.some((p) => p.device === selectedPort);
+  const effectivePort = hasSelectedPort
+    ? selectedPort
+    : activePort && ports.some((p) => p.device === activePort)
+      ? activePort
+      : ports[0]?.device ?? '';
 
   return (
     <header className="shrink-0 flex min-h-14 flex-wrap items-center justify-between gap-3 border-b border-[rgba(237,237,237,0.08)] bg-[#19191b] px-4 py-2">
@@ -162,13 +184,16 @@ export function TopBar({
       {/* Right: Transport & Motion Controls */}
       <div className="flex flex-wrap items-center gap-2">
         <select
-          value={driver}
+          value={selectedMode}
           onChange={(e) => {
             const next = e.target.value as DriverType;
-            if (next === 'serial') {
+            setSelectedMode(next);
+            if (next === 'mock') {
+              onSwitchDriver('mock');
+            } else if (next === 'serial' && effectivePort) {
               onSwitchDriver('serial', effectivePort);
-            } else {
-              onSwitchDriver(next);
+            } else if (next === 'pi_edge' && piUrl.trim()) {
+              onSwitchDriver('pi_edge', undefined, piUrl.trim());
             }
           }}
           disabled={!connected}
@@ -177,49 +202,89 @@ export function TopBar({
         >
           <option value="mock">Simulator</option>
           <option value="serial">Arduino Mega</option>
-          <option value="pi_edge" disabled>
-            Raspberry Pi (soon)
-          </option>
+          <option value="pi_edge">Raspberry Pi</option>
         </select>
 
-        <div className="flex items-center gap-1">
-          <select
-            value={effectivePort}
-            onChange={(e) => setSelectedPort(e.target.value)}
-            disabled={!connected || ports.length === 0}
-            aria-label="Serial port"
-            className="h-8 w-44 rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-2 font-mono text-xs text-[#ededed] transition-colors duration-150 hover:border-[rgba(237,237,237,0.16)] disabled:opacity-40"
-          >
-            {ports.length === 0 ? (
-              <option value="">No ports</option>
-            ) : (
-              ports.map((p) => (
-                <option key={p.device} value={p.device}>
-                  {p.device} — {p.description}
-                </option>
-              ))
+        {selectedMode === 'pi_edge' ? (
+          <div className="flex items-center gap-1">
+            <input
+              type="text"
+              value={piUrl}
+              onChange={(e) => handlePiUrlChange(e.target.value)}
+              placeholder="192.168.1.50:8001"
+              aria-label="Raspberry Pi address"
+              disabled={!connected}
+              className="h-8 w-44 rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-2 font-mono text-xs text-[#ededed] placeholder:text-[#85858b] transition-colors duration-150 hover:border-[rgba(237,237,237,0.16)] disabled:opacity-40"
+            />
+            {(driver !== 'pi_edge' || state === 'DISCONNECTED' || !activePort?.includes(piUrl.trim())) && (
+              <button
+                type="button"
+                onClick={() => onSwitchDriver('pi_edge', undefined, piUrl.trim())}
+                disabled={!connected || !piUrl.trim()}
+                className={`inline-flex h-8 items-center rounded-lg px-3 text-xs font-medium transition-colors duration-150 disabled:opacity-40 ${
+                  driver === 'pi_edge' && state === 'DISCONNECTED'
+                    ? 'bg-[#e5a93c] text-[#141415] hover:bg-[#edb854]'
+                    : 'border border-[rgba(237,237,237,0.16)] bg-[#232325] text-[#ededed] hover:bg-[#2c2c30]'
+                }`}
+              >
+                {driver === 'pi_edge' && state === 'DISCONNECTED'
+                  ? 'Reconnect'
+                  : 'Connect'}
+              </button>
             )}
-          </select>
-          <button
-            type="button"
-            onClick={onRefreshPorts}
-            title="Refresh serial ports"
-            aria-label="Refresh serial ports"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] text-[#a1a1a6] transition-colors duration-150 hover:border-[rgba(237,237,237,0.16)] hover:text-[#ededed]"
-          >
-            <RefreshCw size={16} strokeWidth={1.5} />
-          </button>
-          {driver !== 'serial' && effectivePort && (
+          </div>
+        ) : (
+          <div className="flex items-center gap-1">
+            <select
+              value={effectivePort}
+              onChange={(e) => setSelectedPort(e.target.value)}
+              disabled={!connected || ports.length === 0}
+              aria-label="Serial port"
+              className="h-8 w-44 rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-2 font-mono text-xs text-[#ededed] transition-colors duration-150 hover:border-[rgba(237,237,237,0.16)] disabled:opacity-40"
+            >
+              {ports.length === 0 ? (
+                <option value="">No ports</option>
+              ) : (
+                ports.map((p) => (
+                  <option key={p.device} value={p.device}>
+                    {p.device} — {p.description}
+                  </option>
+                ))
+              )}
+            </select>
             <button
               type="button"
-              onClick={() => onSwitchDriver('serial', effectivePort)}
-              disabled={!connected}
-              className="inline-flex h-8 items-center rounded-lg border border-[rgba(237,237,237,0.16)] bg-[#232325] px-3 text-xs font-medium text-[#ededed] transition-colors duration-150 hover:bg-[#2c2c30] disabled:opacity-40"
+              onClick={onRefreshPorts}
+              title="Refresh serial ports"
+              aria-label="Refresh serial ports"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] text-[#a1a1a6] transition-colors duration-150 hover:border-[rgba(237,237,237,0.16)] hover:text-[#ededed]"
             >
-              Connect
+              <RefreshCw size={16} strokeWidth={1.5} />
             </button>
-          )}
-        </div>
+            {effectivePort &&
+              (driver !== 'serial' ||
+                state === 'DISCONNECTED' ||
+                effectivePort !== activePort) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedMode('serial');
+                    onSwitchDriver('serial', effectivePort);
+                  }}
+                  disabled={!connected}
+                  className={`inline-flex h-8 items-center rounded-lg px-3 text-xs font-medium transition-colors duration-150 disabled:opacity-40 ${
+                    driver === 'serial' && state === 'DISCONNECTED'
+                      ? 'bg-[#e5a93c] text-[#141415] hover:bg-[#edb854]'
+                      : 'border border-[rgba(237,237,237,0.16)] bg-[#232325] text-[#ededed] hover:bg-[#2c2c30]'
+                  }`}
+                >
+                  {driver === 'serial' && state === 'DISCONNECTED'
+                    ? 'Reconnect'
+                    : 'Connect'}
+                </button>
+              )}
+          </div>
+        )}
 
         <span className="hidden h-4 w-px bg-[rgba(237,237,237,0.08)] sm:block" />
 

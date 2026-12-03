@@ -1,0 +1,131 @@
+"""Raspberry Pi 3B+ Edge Server — drives servos over WebSocket and streams MJPEG camera."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi.responses import StreamingResponse
+
+from camera import PiCameraStreamer
+from config import DEFAULT_SPEED_DPS, EDGE_HOST, EDGE_PORT, SERVO_CONFIGS, TELEMETRY_HZ
+from servo_controller import PiServoController
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
+logger = logging.getLogger(__name__)
+
+controller = PiServoController()
+camera = PiCameraStreamer()
+clients: set[WebSocket] = set()
+_broadcast_task: asyncio.Task[None] | None = None
+
+
+async def _broadcast_loop() -> None:
+    interval = 1.0 / TELEMETRY_HZ
+    while True:
+        if clients:
+            payload = json.dumps(controller.get_telemetry(camera.is_available))
+            dead: list[WebSocket] = []
+            for ws in list(clients):
+                try:
+                    await ws.send_text(payload)
+                except Exception:
+                    dead.append(ws)
+            for ws in dead:
+                clients.discard(ws)
+        await asyncio.sleep(interval)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    global _broadcast_task
+    await controller.start()
+    camera.start()
+    _broadcast_task = asyncio.create_task(_broadcast_loop())
+    try:
+        yield
+    finally:
+        if _broadcast_task is not None:
+            _broadcast_task.cancel()
+            try:
+                await _broadcast_task
+            except asyncio.CancelledError:
+                pass
+        camera.stop()
+        await controller.stop()
+
+
+app = FastAPI(title="Robotic Arm — Raspberry Pi 3B+ Edge Node", lifespan=lifespan)
+
+
+@app.get("/health")
+async def health() -> dict:
+    return {
+        "status": "ok",
+        "hardware": controller.hardware_mode,
+        "camera_available": camera.is_available,
+        "camera_backend": camera.backend_name,
+        "pins": [
+            {
+                "joint": f"J{c.joint_id}",
+                "name": c.name,
+                "bcm_gpio": c.bcm_gpio,
+                "physical_pin": c.physical_pin,
+                "inverted": c.inverted,
+            }
+            for c in SERVO_CONFIGS
+        ],
+    }
+
+
+@app.get("/camera/mjpeg")
+async def camera_mjpeg() -> StreamingResponse:
+    if not camera.is_available:
+        raise HTTPException(status_code=503, detail="Camera is not available on this Raspberry Pi")
+    return StreamingResponse(
+        camera.mjpeg_generator(),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+    )
+
+
+@app.websocket("/ws/arm")
+async def arm_ws(websocket: WebSocket) -> None:
+    await websocket.accept()
+    clients.add(websocket)
+    try:
+        await websocket.send_text(json.dumps(controller.get_telemetry(camera.is_available)))
+        while True:
+            raw = await websocket.receive_text()
+            try:
+                msg = json.loads(raw)
+                cmd = msg.get("type")
+                if cmd == "set_joints":
+                    controller.set_joints(
+                        msg["angles"],
+                        float(msg.get("speed_dps", DEFAULT_SPEED_DPS)),
+                    )
+                elif cmd == "home":
+                    controller.home()
+                elif cmd == "estop":
+                    controller.estop()
+                elif cmd == "reset":
+                    controller.reset()
+                else:
+                    await websocket.send_text(
+                        json.dumps({"type": "error", "message": f"Unknown command: {cmd}"})
+                    )
+            except Exception as exc:
+                await websocket.send_text(json.dumps({"type": "error", "message": str(exc)}))
+    except WebSocketDisconnect:
+        pass
+    finally:
+        clients.discard(websocket)
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run("server:app", host=EDGE_HOST, port=EDGE_PORT, reload=False)

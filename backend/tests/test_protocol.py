@@ -39,3 +39,51 @@ def test_parse_serial_control_frames() -> None:
     assert parse_serial_frame("<ERR:ESTOPPED>") == ("ERR", "ESTOPPED")
     assert parse_serial_frame("<PONG>") == ("PONG", None)
     assert parse_serial_frame("TEL:1,2,3,READY")[0] == "ERR"
+
+
+def test_serial_write_timeout_closes_port_and_disconnects() -> None:
+    import asyncio
+    import serial
+    from app.drivers.serial_mega import SerialMegaDriver
+
+    class FailingSerial:
+        def __init__(self) -> None:
+            self.is_open = True
+            self.closed = False
+
+        def write(self, _data: bytes) -> int:
+            raise serial.SerialTimeoutException("Write timeout")
+
+        def close(self) -> None:
+            self.is_open = False
+            self.closed = True
+
+    driver = SerialMegaDriver(port="COM99")
+    fake = FailingSerial()
+    driver._serial = fake  # type: ignore[assignment]
+    driver._running = True
+    driver._state = "READY"
+
+    with pytest.raises(RuntimeError, match="port closed"):
+        asyncio.run(driver.set_joints([90, 90, 90, 90, 90, 90], 45))
+
+    assert fake.closed is True
+    assert driver._serial is None
+    assert driver.get_telemetry().state == "DISCONNECTED"
+
+
+def test_normalize_pi_urls() -> None:
+    from app.drivers.pi_edge import normalize_pi_urls
+
+    assert normalize_pi_urls("192.168.1.50:8001") == (
+        "http://192.168.1.50:8001",
+        "ws://192.168.1.50:8001/ws/arm",
+    )
+    assert normalize_pi_urls("http://raspberrypi.local:8001/") == (
+        "http://raspberrypi.local:8001",
+        "ws://raspberrypi.local:8001/ws/arm",
+    )
+    assert normalize_pi_urls("wss://arm.example.com/ws/arm") == (
+        "https://arm.example.com",
+        "wss://arm.example.com/ws/arm",
+    )

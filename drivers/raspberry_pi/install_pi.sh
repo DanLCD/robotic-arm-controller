@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$DIR"
+
+echo "========================================================"
+echo "  Robotic Arm Edge Node — Raspberry Pi 3B+ Installer"
+echo "========================================================"
+echo
+
+echo "[1/3] Installing system packages (pigpio, picamera2, python3-venv)..."
+sudo apt-get update
+sudo apt-get install -y pigpio python3-pigpio python3-venv python3-pil
+# Install Picamera2 if available on this Raspberry Pi OS release
+sudo apt-get install -y python3-picamera2 || echo "[WARN] python3-picamera2 not available; install opencv-python-headless for USB webcam."
+
+echo "[2/3] Enabling and starting pigpiod daemon (hardware-timed DMA PWM)..."
+sudo systemctl enable pigpiod
+sudo systemctl restart pigpiod
+
+echo "[3/3] Creating Python virtual environment (--system-site-packages)..."
+if [ ! -x ".venv/bin/python" ]; then
+  python3 -m venv --system-site-packages .venv
+fi
+.venv/bin/python -m pip install --upgrade pip
+.venv/bin/python -m pip install -r requirements.txt
+
+echo
+echo "Done! Start the edge node with: ./start_pi.sh"
