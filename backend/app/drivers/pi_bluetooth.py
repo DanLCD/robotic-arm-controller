@@ -61,13 +61,19 @@ def parse_bt_frame(raw_frame: str) -> tuple[str, Any]:
 
 
 class PiBluetoothCameraProvider(CameraStreamProvider):
-    """Serves live MJPEG frames decoded from Raspberry Pi Bluetooth SPP <IMG:...> packets."""
+    """Serves live MJPEG frames decoded from Raspberry Pi Bluetooth SPP <IMG:...> packets.
 
-    def __init__(self) -> None:
+    Automatically sends <C:1> when a viewer opens the camera stream and <C:0> when
+    all viewers close, keeping Bluetooth bandwidth low and stable during normal control.
+    """
+
+    def __init__(self, on_stream_toggle=None) -> None:
         self._available = False
         self._latest_frame: bytes | None = None
         self._frame_seq = 0
         self._frame_event = asyncio.Event()
+        self._active_viewers = 0
+        self._on_stream_toggle = on_stream_toggle
 
     def set_available(self, available: bool) -> None:
         self._available = available
@@ -89,23 +95,37 @@ class PiBluetoothCameraProvider(CameraStreamProvider):
         return "/api/camera/stream"
 
     async def stream_mjpeg(self) -> AsyncIterator[bytes]:
+        self._active_viewers += 1
+        if self._active_viewers == 1 and self._on_stream_toggle is not None:
+            await self._on_stream_toggle(True)
+
         last_seq = -1
-        while self._available:
-            if self._latest_frame is not None and self._frame_seq != last_seq:
-                last_seq = self._frame_seq
-                frame = self._latest_frame
-                yield (
-                    b"--frame\r\n"
-                    b"Content-Type: image/jpeg\r\n"
-                    + f"Content-Length: {len(frame)}\r\n\r\n".encode("ascii")
-                    + frame
-                    + b"\r\n"
-                )
-            self._frame_event.clear()
-            try:
-                await asyncio.wait_for(self._frame_event.wait(), timeout=0.5)
-            except TimeoutError:
-                pass
+        try:
+            while self._available:
+                if self._latest_frame is not None and self._frame_seq != last_seq:
+                    last_seq = self._frame_seq
+                    frame = self._latest_frame
+                    yield (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        + f"Content-Length: {len(frame)}\r\n\r\n".encode("ascii")
+                        + frame
+                        + b"\r\n"
+                    )
+                self._frame_event.clear()
+                try:
+                    await asyncio.wait_for(self._frame_event.wait(), timeout=0.5)
+                except TimeoutError:
+                    pass
+        except (asyncio.CancelledError, GeneratorExit):
+            return
+        finally:
+            self._active_viewers = max(0, self._active_viewers - 1)
+            if self._active_viewers == 0 and self._on_stream_toggle is not None:
+                try:
+                    await self._on_stream_toggle(False)
+                except Exception:
+                    pass
 
 
 class PiBluetoothDriver(ArmDriver):
@@ -120,7 +140,7 @@ class PiBluetoothDriver(ArmDriver):
         self._running = False
         self._reader_task: asyncio.Task[None] | None = None
         self._write_lock = asyncio.Lock()
-        self.camera = PiBluetoothCameraProvider()
+        self.camera = PiBluetoothCameraProvider(on_stream_toggle=self._set_bt_camera_streaming)
 
         home = [j.home_angle for j in DEFAULT_JOINTS]
         self._angles: list[float] = list(home)
@@ -195,6 +215,14 @@ class PiBluetoothDriver(ArmDriver):
                 raise RuntimeError(
                     f"Bluetooth write error on {self._port} ({exc}); port closed — click Reconnect"
                 ) from exc
+
+    async def _set_bt_camera_streaming(self, enabled: bool) -> None:
+        if self._serial is None or not self._serial.is_open or self._state == "DISCONNECTED":
+            return
+        try:
+            await self._send_raw(b"<C:1>\n" if enabled else b"<C:0>\n")
+        except Exception:
+            pass
 
     async def set_joints(self, angles: list[float], speed_dps: float) -> None:
         if self._state == "ESTOPPED":

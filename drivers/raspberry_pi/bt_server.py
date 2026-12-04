@@ -2,8 +2,8 @@
 
 Uses Python's built-in AF_BLUETOOTH socket on Linux (zero extra packages).
 Windows/Linux PCs pair once and connect over the standard Bluetooth COM / rfcomm port
-using the same framed ASCII protocol (<M:...>, <H>, <E>, <R>, <P>) plus optional
-low-bandwidth JPEG camera frames (<IMG:<base64>>) over Bluetooth.
+using the same framed ASCII protocol (<M:...>, <H>, <E>, <R>, <P>) plus on-demand
+low-bandwidth JPEG camera frames (<IMG:<base64>>) when the PC camera window is open.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import io
 import logging
+import select
 import socket
 import threading
 import time
@@ -25,13 +26,14 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 BT_RFCOMM_CHANNEL = 1
-BT_CAMERA_FPS = 6.0
-BT_CAMERA_SIZE = (320, 240)
-BT_CAMERA_QUALITY = 50
+BT_CAMERA_FPS = 3.5
+BT_CAMERA_SIZE = (240, 180)
+BT_CAMERA_QUALITY = 45
+BT_SEND_TIMEOUT_SEC = 3.0
 
 
 def _downscale_jpeg_for_bt(jpeg_bytes: bytes) -> bytes:
-    """Downscale a JPEG frame to 320x240 low-quality for smooth Classic BT SPP streaming."""
+    """Downscale a JPEG frame to 240x180 compact JPEG so Classic BT SPP never saturates."""
     try:
         from PIL import Image
 
@@ -45,7 +47,7 @@ def _downscale_jpeg_for_bt(jpeg_bytes: bytes) -> bytes:
 
 
 class PiBluetoothServer:
-    """Accepts one Bluetooth SPP client at a time and bridges commands, telemetry, and camera."""
+    """Accepts one Bluetooth SPP client at a time with automatic listener recovery."""
 
     def __init__(
         self,
@@ -69,24 +71,30 @@ class PiBluetoothServer:
     def client_connected(self) -> bool:
         return self._client_connected
 
-    def start(self) -> None:
-        if not hasattr(socket, "AF_BLUETOOTH") or not hasattr(socket, "BTPROTO_RFCOMM"):
-            logger.info("AF_BLUETOOTH RFCOMM not available on this OS; Bluetooth server disabled.")
-            return
-
+    def _bind_listener(self) -> socket.socket | None:
         try:
             sock = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind(("00:00:00:00:00:00", self._channel))
             sock.listen(1)
             sock.settimeout(1.0)
+            return sock
         except OSError as exc:
             logger.warning(
-                "Could not start Bluetooth RFCOMM server on channel %d (%s). "
+                "Could not bind Bluetooth RFCOMM channel %d (%s). "
                 "Run ./bluetooth_setup.sh if you want Bluetooth support.",
                 self._channel,
                 exc,
             )
+            return None
+
+    def start(self) -> None:
+        if not hasattr(socket, "AF_BLUETOOTH") or not hasattr(socket, "BTPROTO_RFCOMM"):
+            logger.info("AF_BLUETOOTH RFCOMM not available on this OS; Bluetooth server disabled.")
+            return
+
+        sock = self._bind_listener()
+        if sock is None:
             return
 
         self._server_sock = sock
@@ -108,13 +116,28 @@ class PiBluetoothServer:
             self._accept_thread = None
 
     def _accept_loop(self) -> None:
-        while self._running and self._server_sock is not None:
+        while self._running:
+            if self._server_sock is None:
+                time.sleep(2.0)
+                self._server_sock = self._bind_listener()
+                if self._server_sock is not None:
+                    logger.info("Bluetooth RFCOMM listener recovered on channel %d.", self._channel)
+                continue
+
             try:
                 client_sock, addr = self._server_sock.accept()
             except socket.timeout:
                 continue
-            except OSError:
-                break
+            except OSError as exc:
+                if not self._running:
+                    break
+                logger.warning("Bluetooth accept error (%s); re-binding RFCOMM listener...", exc)
+                try:
+                    self._server_sock.close()
+                except OSError:
+                    pass
+                self._server_sock = None
+                continue
 
             logger.info("Bluetooth client connected from %s", addr)
             self._client_connected = True
@@ -123,15 +146,22 @@ class PiBluetoothServer:
             finally:
                 self._client_connected = False
                 try:
+                    client_sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                try:
                     client_sock.close()
                 except OSError:
                     pass
-                logger.info("Bluetooth client disconnected (%s)", addr)
+                logger.info("Bluetooth client disconnected (%s); ready for reconnect.", addr)
 
     def _handle_client(self, client_sock: socket.socket) -> None:
-        client_sock.settimeout(0.05)
+        # Use a generous write timeout (3s) while polling reads via select()
+        # so multi-KB JPEG frames never trigger false 50ms sendall timeouts.
+        client_sock.settimeout(BT_SEND_TIMEOUT_SEC)
         rx_buf = ""
-        cam_stream_enabled = True
+        # On-demand camera streaming: starts OFF until PC sends <C:1> when opening Camera panel
+        cam_stream_enabled = False
         last_tel = 0.0
         last_cam = 0.0
         tel_interval = 1.0 / TELEMETRY_HZ
@@ -146,24 +176,31 @@ class PiBluetoothServer:
             return
 
         while self._running:
-            # 1. Read incoming ASCII frames
+            # 1. Non-blocking read check via select (does not shorten sendall timeout)
             try:
-                chunk = client_sock.recv(1024)
-                if not chunk:
-                    return
-                rx_buf += chunk.decode("ascii", errors="ignore")
-                while "<" in rx_buf and ">" in rx_buf:
-                    start = rx_buf.index("<")
-                    end = rx_buf.index(">", start)
-                    frame = rx_buf[start + 1 : end].strip()
-                    rx_buf = rx_buf[end + 1 :]
-                    cam_stream_enabled = self._process_frame(
-                        frame, send_line, cam_stream_enabled
-                    )
-            except socket.timeout:
-                pass
-            except OSError:
+                readable, _, errored = select.select([client_sock], [], [client_sock], 0.03)
+            except (OSError, ValueError):
                 return
+
+            if errored:
+                return
+
+            if readable:
+                try:
+                    chunk = client_sock.recv(1024)
+                    if not chunk:
+                        return
+                    rx_buf += chunk.decode("ascii", errors="ignore")
+                    while "<" in rx_buf and ">" in rx_buf:
+                        start = rx_buf.index("<")
+                        end = rx_buf.index(">", start)
+                        frame = rx_buf[start + 1 : end].strip()
+                        rx_buf = rx_buf[end + 1 :]
+                        cam_stream_enabled = self._process_frame(
+                            frame, send_line, cam_stream_enabled
+                        )
+                except OSError:
+                    return
 
             now = time.monotonic()
 
@@ -178,7 +215,7 @@ class PiBluetoothServer:
                 except OSError:
                     return
 
-            # 3. Emit throttled Bluetooth JPEG camera frame when available
+            # 3. Emit throttled Bluetooth JPEG camera frame ONLY while PC camera panel is open
             if cam_stream_enabled and self._camera.is_available and (now - last_cam >= cam_interval):
                 last_cam = now
                 raw_jpeg = self._camera.get_latest_frame()
