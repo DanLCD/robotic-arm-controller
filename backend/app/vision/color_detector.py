@@ -9,18 +9,19 @@ import cv2
 import numpy as np
 
 BottleColor = Literal["red", "blue", "yellow"]
+HsvRangeList = list[list[list[int]]]  # [[[h_lo, s_lo, v_lo], [h_hi, s_hi, v_hi]], ...]
 
 # HSV ranges in OpenCV convention (H: 0..179, S: 0..255, V: 0..255)
-DEFAULT_HSV_RANGES: dict[BottleColor, list[tuple[tuple[int, int, int], tuple[int, int, int]]]] = {
+DEFAULT_HSV_RANGES: dict[BottleColor, HsvRangeList] = {
     "red": [
-        ((0, 110, 60), (10, 255, 255)),
-        ((170, 110, 60), (179, 255, 255)),
+        [[0, 110, 60], [10, 255, 255]],
+        [[170, 110, 60], [179, 255, 255]],
     ],
     "yellow": [
-        ((20, 110, 80), (36, 255, 255)),
+        [[20, 110, 80], [36, 255, 255]],
     ],
     "blue": [
-        ((98, 110, 60), (132, 255, 255)),
+        [[98, 110, 60], [132, 255, 255]],
     ],
 }
 
@@ -29,6 +30,66 @@ BGR_DRAW_COLORS: dict[BottleColor, tuple[int, int, int]] = {
     "blue": (235, 165, 60),   # crisp blue
     "yellow": (60, 169, 229), # #e5a93c
 }
+
+
+def sample_hsv_from_bgr(
+    frame_bgr: np.ndarray,
+    roi: tuple[float, float, float, float] = (0.25, 0.20, 0.75, 0.80),
+) -> HsvRangeList:
+    """Sample dominant bottle color from the center 50% of the ROI and return HSV range(s).
+
+    Handles OpenCV Hue wrap-around near 0/179 (e.g. Red) automatically by returning
+    two sub-ranges when the sampled hue band crosses 0/179.
+    """
+    h, w = frame_bgr.shape[:2]
+    rx1, ry1 = int(roi[0] * w), int(roi[1] * h)
+    rx2, ry2 = int(roi[2] * w), int(roi[3] * h)
+    rw, rh = max(4, rx2 - rx1), max(4, ry2 - ry1)
+
+    # Sample inner 50% patch centered inside ROI where the bottle sits
+    sx1 = max(0, rx1 + rw // 4)
+    sy1 = max(0, ry1 + rh // 4)
+    sx2 = min(w, rx2 - rw // 4)
+    sy2 = min(h, ry2 - rh // 4)
+    patch = frame_bgr[sy1:max(sy1 + 2, sy2), sx1:max(sx1 + 2, sx2)]
+
+    blurred = cv2.GaussianBlur(patch, (5, 5), 0)
+    hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV).reshape(-1, 3)
+
+    # Prefer colorful pixels (filter out dark/gray belt background if enough colored pixels exist)
+    vivid = hsv[(hsv[:, 1] >= 35) & (hsv[:, 2] >= 35)]
+    pts = vivid if len(vivid) >= max(20, len(hsv) // 10) else hsv
+
+    # Circular mean for Hue in [0, 180)
+    angles = pts[:, 0].astype(np.float64) * (2.0 * np.pi / 180.0)
+    mean_angle = float(np.arctan2(np.mean(np.sin(angles)), np.mean(np.cos(angles))))
+    if mean_angle < 0:
+        mean_angle += 2.0 * np.pi
+    center_h = int(round(mean_angle * 180.0 / (2.0 * np.pi))) % 180
+
+    # Circular hue spread around center_h
+    diffs = ((pts[:, 0].astype(np.int32) - center_h + 90) % 180) - 90
+    h_margin = max(10, min(22, int(round(float(np.percentile(np.abs(diffs), 85)) + 6))))
+
+    s_lo = max(30, int(round(float(np.percentile(pts[:, 1], 15)) - 35)))
+    s_hi = min(255, int(round(float(np.percentile(pts[:, 1], 95)) + 35)))
+    v_lo = max(30, int(round(float(np.percentile(pts[:, 2], 15)) - 40)))
+    v_hi = min(255, int(round(float(np.percentile(pts[:, 2], 95)) + 45)))
+
+    low_h = center_h - h_margin
+    high_h = center_h + h_margin
+
+    if low_h < 0:
+        return [
+            [[0, s_lo, v_lo], [min(179, high_h), s_hi, v_hi]],
+            [[max(0, 180 + low_h), s_lo, v_lo], [179, s_hi, v_hi]],
+        ]
+    if high_h > 179:
+        return [
+            [[0, s_lo, v_lo], [min(179, high_h - 180), s_hi, v_hi]],
+            [[max(0, low_h), s_lo, v_lo], [179, s_hi, v_hi]],
+        ]
+    return [[[low_h, s_lo, v_lo], [high_h, s_hi, v_hi]]]
 
 
 @dataclass
@@ -47,10 +108,14 @@ class BottleColorDetector:
         roi: tuple[float, float, float, float] = (0.25, 0.20, 0.75, 0.80),
         min_area_pct: float = 4.0,
         confirm_frames: int = 4,
+        hsv_ranges: dict[BottleColor, HsvRangeList] | None = None,
     ) -> None:
         self.roi = roi
         self.min_area_pct = min_area_pct
         self.confirm_frames = confirm_frames
+        self.hsv_ranges: dict[BottleColor, HsvRangeList] = (
+            hsv_ranges if hsv_ranges is not None else {k: [list(r) for r in v] for k, v in DEFAULT_HSV_RANGES.items()}
+        )
 
         self._candidate: BottleColor | None = None
         self._streak: int = 0
@@ -68,6 +133,7 @@ class BottleColorDetector:
         roi: tuple[float, float, float, float] | None = None,
         min_area_pct: float | None = None,
         confirm_frames: int | None = None,
+        hsv_ranges: dict[BottleColor, HsvRangeList] | None = None,
     ) -> None:
         if roi is not None:
             self.roi = roi
@@ -75,6 +141,8 @@ class BottleColorDetector:
             self.min_area_pct = max(0.5, min(50.0, float(min_area_pct)))
         if confirm_frames is not None:
             self.confirm_frames = max(1, min(30, int(confirm_frames)))
+        if hsv_ranges is not None:
+            self.hsv_ranges = hsv_ranges
 
     def detect_bgr(self, frame_bgr: np.ndarray) -> DetectionResult:
         h, w = frame_bgr.shape[:2]
@@ -96,7 +164,7 @@ class BottleColorDetector:
         best_area = 0.0
         best_bbox: tuple[int, int, int, int] | None = None
 
-        for color, ranges in DEFAULT_HSV_RANGES.items():
+        for color, ranges in self.hsv_ranges.items():
             mask = np.zeros(hsv.shape[:2], dtype=np.uint8)
             for low, high in ranges:
                 mask = cv2.bitwise_or(
@@ -164,8 +232,16 @@ class BottleColorDetector:
         x1, y1 = int(self.roi[0] * w), int(self.roi[1] * h)
         x2, y2 = int(self.roi[2] * w), int(self.roi[3] * h)
 
-        # Draw ROI box
+        # Draw outer ROI box + subtle inner sample patch guide
         cv2.rectangle(frame, (x1, y1), (x2, y2), (166, 161, 161), 1)
+        rw, rh = x2 - x1, y2 - y1
+        cv2.rectangle(
+            frame,
+            (x1 + rw // 4, y1 + rh // 4),
+            (x2 - rw // 4, y2 - rh // 4),
+            (110, 110, 116),
+            1,
+        )
 
         if res.color and res.bbox:
             bx, by, bw, bh = res.bbox

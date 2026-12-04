@@ -8,6 +8,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.vision.color_detector import DEFAULT_HSV_RANGES, HsvRangeList
+
 AutomationMode = Literal["sorting", "arm_pick"]
 BottleColor = Literal["red", "blue", "yellow"]
 
@@ -48,6 +50,12 @@ class AutomationConfig(BaseModel):
         }
     )
     arm_poses: ArmPickPoses = Field(default_factory=ArmPickPoses)
+    hsv_ranges: dict[BottleColor, HsvRangeList] = Field(
+        default_factory=lambda: {
+            k: [[list(bound) for bound in rng] for rng in ranges]
+            for k, ranges in DEFAULT_HSV_RANGES.items()
+        }
+    )
 
 
 def load_automation_config(path: Path = CONFIG_PATH) -> AutomationConfig:

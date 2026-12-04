@@ -115,3 +115,21 @@ def test_arm_pick_mode_pauses_belt_picks_and_resumes() -> None:
         await driver.disconnect()
 
     asyncio.run(_run())
+
+
+def test_sample_hsv_calibration_detects_sampled_color() -> None:
+    from app.vision.color_detector import sample_hsv_from_bgr
+
+    # Synthetic deep-red bottle (wraps around Hue 0/179)
+    red_frame = _make_bottle_frame((15, 18, 210))
+    sampled_red = sample_hsv_from_bgr(red_frame)
+    assert len(sampled_red) >= 1
+
+    detector = BottleColorDetector(
+        confirm_frames=1,
+        min_area_pct=4.0,
+        hsv_ranges={"red": sampled_red, "blue": [[[100, 200, 200], [120, 255, 255]]], "yellow": [[[25, 200, 200], [32, 255, 255]]]},
+    )
+    res = detector.detect_bgr(red_frame)
+    assert res.color == "red"
+    assert res.confirmed_event == "red"

@@ -14,7 +14,11 @@ from app.automation.config_store import (
     save_automation_config,
 )
 from app.drivers.base import ArmDriver, CameraStreamProvider
-from app.vision.color_detector import BottleColorDetector
+from app.vision.color_detector import (
+    DEFAULT_HSV_RANGES,
+    BottleColorDetector,
+    sample_hsv_from_bgr,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +39,7 @@ class AutomationEngine:
             roi=tuple(self.config.roi),  # type: ignore[arg-type]
             min_area_pct=self.config.min_area_pct,
             confirm_frames=self.config.confirm_frames,
+            hsv_ranges=self.config.hsv_ranges,
         )
 
         self.running: bool = False
@@ -71,9 +76,61 @@ class AutomationEngine:
             roi=tuple(new_cfg.roi),  # type: ignore[arg-type]
             min_area_pct=new_cfg.min_area_pct,
             confirm_frames=new_cfg.confirm_frames,
+            hsv_ranges=new_cfg.hsv_ranges,
         )
         save_automation_config(new_cfg)
         return self.config
+
+    async def capture_single_jpeg(self, timeout_s: float = 3.0) -> bytes:
+        cam = self._get_camera()
+        if cam is None or not cam.is_available():
+            raise RuntimeError("Camera is offline; connect Raspberry Pi camera first")
+
+        stream = cam.stream_mjpeg()
+        buf = b""
+        deadline = asyncio.get_running_loop().time() + timeout_s
+        try:
+            async for chunk in stream:
+                buf += chunk
+                soi = buf.find(b"\xff\xd8")
+                if soi != -1:
+                    eoi = buf.find(b"\xff\xd9", soi + 2)
+                    if eoi != -1:
+                        return buf[soi : eoi + 2]
+                if asyncio.get_running_loop().time() > deadline:
+                    break
+        finally:
+            try:
+                await stream.aclose()
+            except Exception:
+                pass
+        raise RuntimeError("Timed out waiting for a camera frame")
+
+    async def calibrate_color(self, color: BottleColor) -> list[list[list[int]]]:
+        import cv2
+        import numpy as np
+
+        jpeg = await self.capture_single_jpeg()
+        arr = np.frombuffer(jpeg, dtype=np.uint8)
+        frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if frame is None:
+            raise RuntimeError("Could not decode camera frame")
+
+        sampled = sample_hsv_from_bgr(frame, roi=tuple(self.config.roi))  # type: ignore[arg-type]
+        self.config.hsv_ranges[color] = sampled
+        self.detector.update_params(hsv_ranges=self.config.hsv_ranges)
+        self.detector.reset()
+        save_automation_config(self.config)
+        return sampled
+
+    def reset_color_calibration(self) -> None:
+        self.config.hsv_ranges = {
+            k: [[list(bound) for bound in rng] for rng in ranges]
+            for k, ranges in DEFAULT_HSV_RANGES.items()
+        }
+        self.detector.update_params(hsv_ranges=self.config.hsv_ranges)
+        self.detector.reset()
+        save_automation_config(self.config)
 
     def teach_pose(self, pose_name: str) -> list[float]:
         if not hasattr(self.config.arm_poses, pose_name):

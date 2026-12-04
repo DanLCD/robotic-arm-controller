@@ -266,6 +266,21 @@ async def test_automation_pose(pose_name: str) -> dict[str, Any]:
     return {"status": "moving", "pose_name": pose_name}
 
 
+@app.post("/api/automation/calibrate-color/{color}")
+async def calibrate_color(color: BottleColor) -> dict[str, Any]:
+    try:
+        ranges = await automation.calibrate_color(color)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"color": color, "hsv_ranges": ranges, "state": automation.get_state()}
+
+
+@app.post("/api/automation/reset-colors")
+async def reset_colors() -> dict[str, Any]:
+    automation.reset_color_calibration()
+    return automation.get_state()
+
+
 @app.get("/api/camera/status")
 async def get_camera_status() -> dict[str, Any]:
     cam = _get_active_camera()

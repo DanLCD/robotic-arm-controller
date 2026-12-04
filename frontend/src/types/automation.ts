@@ -29,6 +29,7 @@ export interface AutomationConfig {
   release_angle: number;
   gates: Record<BottleColor, GateTimingConfig>;
   arm_poses: ArmPickPoses;
+  hsv_ranges?: Record<BottleColor, number[][][]>;
 }
 
 export interface AutomationState {
