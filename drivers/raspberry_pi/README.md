@@ -44,6 +44,15 @@ Runs on the Raspberry Pi Model 3B+ to drive all 6 heavy-duty servos using **hard
    ```bash
    ./start_pi.sh
    ```
+   Or install it as a systemd service so it **starts automatically on every boot**:
+   ```bash
+   chmod +x install_service.sh
+   ./install_service.sh
+   ```
+   Useful service commands:
+   - Check status: `sudo systemctl status robotic-arm-edge`
+   - View live logs: `sudo journalctl -u robotic-arm-edge -f`
+   - Stop / disable: `sudo systemctl disable --now robotic-arm-edge`
 4. **Connect over Wi-Fi / Ethernet**: In the PC web UI (`http://localhost:5173`), switch the TopBar driver dropdown to **Raspberry Pi (Wi-Fi)**, enter `<pi-ip>:8001` (e.g., `192.168.1.50:8001`), and click **Connect**. Click **Camera** in the TopBar to open the live MJPEG video feed.
 
 ---

@@ -34,4 +34,4 @@ fi
 .venv/bin/python -m pip install -r requirements.txt
 
 echo
-echo "Done! Start the edge node with: ./start_pi.sh"
+echo "Done! Start manually with ./start_pi.sh or enable autostart on boot with ./install_service.sh"
