@@ -58,7 +58,7 @@ The Raspberry Pi 3B+ edge server also runs a built-in **Bluetooth Classic SPP (R
    ./bluetooth_setup.sh
    ```
 2. **Pair on Windows PC**:
-   - Open **Settings → Bluetooth & devices → Add device → Bluetooth** and pair with your Raspberry Pi.
+   - Open **Settings → Bluetooth & devices → Add device → Bluetooth** and pair with **`raspberrypi`** using PIN **`1524`**.
    - Open **More Bluetooth settings → COM Ports** tab and note the **Outgoing** COM port (e.g., `COM5 — Standard Serial over Bluetooth link`).
 3. **Connect from the Web UI**:
    - Start `./start_pi.sh` on the Raspberry Pi.
