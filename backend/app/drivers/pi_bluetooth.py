@@ -247,6 +247,14 @@ class PiBluetoothDriver(ArmDriver):
     async def reset(self) -> None:
         await self._send_raw(b"<R>\n")
 
+    async def set_belt(self, running: bool, speed_hz: int, direction: int = 1) -> None:
+        flag = 1 if running else 0
+        d = 1 if direction >= 0 else -1
+        await self._send_raw(f"<B:{flag},{int(speed_hz)},{d}>\n".encode("ascii"))
+
+    async def set_gate(self, color: str, angle: float) -> None:
+        await self._send_raw(f"<G:{color.lower()},{float(angle):.1f}>\n".encode("ascii"))
+
     def get_telemetry(self) -> ArmTelemetry:
         return ArmTelemetry(
             angles=[round(a, 1) for a in self._angles],

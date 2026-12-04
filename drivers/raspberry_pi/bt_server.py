@@ -21,6 +21,7 @@ from config import DEFAULT_SPEED_DPS, SERVO_CONFIGS, TELEMETRY_HZ
 
 if TYPE_CHECKING:
     from camera import PiCameraStreamer
+    from conveyor_controller import PiConveyorController
     from servo_controller import PiServoController
 
 logger = logging.getLogger(__name__)
@@ -53,10 +54,12 @@ class PiBluetoothServer:
         self,
         controller: PiServoController,
         camera: PiCameraStreamer,
+        conveyor: PiConveyorController | None = None,
         channel: int = BT_RFCOMM_CHANNEL,
     ) -> None:
         self._controller = controller
         self._camera = camera
+        self._conveyor = conveyor
         self._channel = channel
         self._running = False
         self._server_sock: socket.socket | None = None
@@ -248,10 +251,25 @@ class PiBluetoothServer:
                 send_line("<OK:H>")
             elif frame == "E":
                 self._controller.estop()
+                if self._conveyor is not None:
+                    self._conveyor.estop()
                 send_line("<OK:E>")
             elif frame == "R":
                 self._controller.reset()
                 send_line("<OK:R>")
+            elif frame.startswith("B:") and self._conveyor is not None:
+                # <B:run(0/1),speed_hz,dir(1/-1)>
+                parts = frame[2:].split(",")
+                running = parts[0].strip() == "1"
+                spd = int(float(parts[1])) if len(parts) > 1 else None
+                direction = int(parts[2]) if len(parts) > 2 else 1
+                self._conveyor.set_belt(running=running, speed_hz=spd, direction=direction)
+                send_line("<OK:B>")
+            elif frame.startswith("G:") and self._conveyor is not None:
+                # <G:red|blue|yellow,angle>
+                color, angle_str = frame[2:].split(",", 1)
+                self._conveyor.set_gate(color.strip(), float(angle_str))
+                send_line("<OK:G>")
             elif frame == "P":
                 send_line("<PONG>")
             elif frame == "C:1":

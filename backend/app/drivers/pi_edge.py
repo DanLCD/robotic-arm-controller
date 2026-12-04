@@ -177,6 +177,14 @@ class PiEdgeDriver(ArmDriver):
     async def reset(self) -> None:
         await self._send_json({"type": "reset"})
 
+    async def set_belt(self, running: bool, speed_hz: int, direction: int = 1) -> None:
+        await self._send_json(
+            {"type": "set_belt", "running": running, "speed_hz": speed_hz, "direction": direction}
+        )
+
+    async def set_gate(self, color: str, angle: float) -> None:
+        await self._send_json({"type": "set_gate", "color": color, "angle": angle})
+
     def get_telemetry(self) -> ArmTelemetry:
         return ArmTelemetry(
             angles=[round(a, 1) for a in self._angles],

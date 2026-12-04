@@ -18,6 +18,10 @@ class MockArmDriver(ArmDriver):
         self._state: ArmState = "DISCONNECTED"
         self._task: asyncio.Task[None] | None = None
         self._running = False
+        self.belt_running: bool = False
+        self.belt_speed_hz: int = 800
+        self.belt_direction: int = 1
+        self.gates: dict[str, float] = {"red": 0.0, "blue": 0.0, "yellow": 0.0}
 
     async def connect(self) -> None:
         if self._running:
@@ -53,6 +57,15 @@ class MockArmDriver(ArmDriver):
     async def estop(self) -> None:
         self._targets = list(self._angles)
         self._state = "ESTOPPED"
+        self.belt_running = False
+
+    async def set_belt(self, running: bool, speed_hz: int, direction: int = 1) -> None:
+        self.belt_running = running
+        self.belt_speed_hz = speed_hz
+        self.belt_direction = 1 if direction >= 0 else -1
+
+    async def set_gate(self, color: str, angle: float) -> None:
+        self.gates[color.lower()] = round(max(0.0, min(180.0, float(angle))), 1)
 
     async def reset(self) -> None:
         if self._state == "ESTOPPED":

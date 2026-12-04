@@ -44,3 +44,32 @@ CAMERA_JPEG_QUALITY = 80
 
 EDGE_HOST = "0.0.0.0"
 EDGE_PORT = 8001
+
+# ---------------------------------------------------------------------------
+# Conveyor Belt (TB6600 Stepper Driver) & 3 Sorting Diverter Servos
+# ---------------------------------------------------------------------------
+TB6600_PUL_GPIO = 5    # Physical Pin 29 (Hardware-timed pigpio PWM)
+TB6600_DIR_GPIO = 6    # Physical Pin 31 (0 = Forward, 1 = Reverse)
+TB6600_ENA_GPIO = 13   # Physical Pin 33 (Active-low enable by default)
+TB6600_ENA_ACTIVE_LOW = True
+TB6600_MIN_HZ = 100
+TB6600_MAX_HZ = 3000
+TB6600_DEFAULT_HZ = 800
+
+
+@dataclass(frozen=True)
+class SortingServoConfig:
+    color: str
+    bcm_gpio: int
+    physical_pin: int
+    closed_angle: float = 0.0
+    open_angle: float = 65.0
+    min_pulse_us: int = 500
+    max_pulse_us: int = 2500
+
+
+SORTING_SERVOS: dict[str, SortingServoConfig] = {
+    "red":    SortingServoConfig("red",    bcm_gpio=19, physical_pin=35),
+    "blue":   SortingServoConfig("blue",   bcm_gpio=26, physical_pin=37),
+    "yellow": SortingServoConfig("yellow", bcm_gpio=25, physical_pin=22),
+}

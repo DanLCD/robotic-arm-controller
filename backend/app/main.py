@@ -4,11 +4,13 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
+from app.automation.config_store import AutomationConfig, BottleColor
+from app.automation.engine import AutomationEngine
 from app.config import DEFAULT_JOINTS, JointConfig, settings
 from app.drivers.base import ArmDriver, CameraStreamProvider
 from app.drivers.mock_driver import MockArmDriver
@@ -105,6 +107,7 @@ class ArmManager:
                 await self.driver.home()
                 return StatusMessage(type="status", message="Moving to Home pose", driver=self.driver.driver_type)
             if isinstance(cmd, EstopCommand):
+                await automation.stop()
                 await self.driver.estop()
                 return StatusMessage(type="status", message="EMERGENCY STOP ACTIVATED", driver=self.driver.driver_type)
             if isinstance(cmd, ResetCommand):
@@ -140,12 +143,24 @@ class ArmManager:
 manager = ArmManager()
 
 
+def _get_active_camera() -> CameraStreamProvider | None:
+    cam = getattr(manager.driver, "camera", None)
+    return cam if isinstance(cam, CameraStreamProvider) else None
+
+
+automation = AutomationEngine(
+    get_driver=lambda: manager.driver,
+    get_camera=_get_active_camera,
+)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     await manager.start()
     try:
         yield
     finally:
+        await automation.stop()
         await manager.stop()
 
 
@@ -175,9 +190,80 @@ async def get_ports() -> list[SerialPortInfo]:
     return list_serial_ports()
 
 
-def _get_active_camera() -> CameraStreamProvider | None:
-    cam = getattr(manager.driver, "camera", None)
-    return cam if isinstance(cam, CameraStreamProvider) else None
+class BeltRequest(BaseModel):
+    running: bool
+    speed_hz: int | None = None
+    direction: int = 1
+
+
+class GateRequest(BaseModel):
+    color: BottleColor
+    angle: float
+
+
+@app.get("/api/automation/state")
+async def get_automation_state() -> dict[str, Any]:
+    return automation.get_state()
+
+
+@app.put("/api/automation/config")
+async def update_automation_config(cfg: AutomationConfig) -> dict[str, Any]:
+    automation.update_config(cfg)
+    return automation.get_state()
+
+
+@app.post("/api/automation/start")
+async def start_automation() -> dict[str, Any]:
+    await automation.start()
+    return automation.get_state()
+
+
+@app.post("/api/automation/stop")
+async def stop_automation() -> dict[str, Any]:
+    await automation.stop()
+    return automation.get_state()
+
+
+@app.post("/api/automation/reset-counts")
+async def reset_automation_counts() -> dict[str, Any]:
+    automation.reset_counts()
+    return automation.get_state()
+
+
+@app.post("/api/automation/belt")
+async def control_belt(req: BeltRequest) -> dict[str, Any]:
+    try:
+        await automation.set_belt(req.running, req.speed_hz, req.direction)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return automation.get_state()
+
+
+@app.post("/api/automation/gate")
+async def control_gate(req: GateRequest) -> dict[str, Any]:
+    try:
+        await automation.set_gate(req.color, req.angle)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return automation.get_state()
+
+
+@app.post("/api/automation/teach/{pose_name}")
+async def teach_automation_pose(pose_name: str) -> dict[str, Any]:
+    try:
+        pose = automation.teach_pose(pose_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"pose_name": pose_name, "angles": pose, "state": automation.get_state()}
+
+
+@app.post("/api/automation/test-pose/{pose_name}")
+async def test_automation_pose(pose_name: str) -> dict[str, Any]:
+    try:
+        await automation.test_pose(pose_name)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"status": "moving", "pose_name": pose_name}
 
 
 @app.get("/api/camera/status")
@@ -192,18 +278,46 @@ async def get_camera_status() -> dict[str, Any]:
 
 
 @app.get("/api/camera/stream")
-async def get_camera_stream(request: Request) -> StreamingResponse:
+async def get_camera_stream(
+    request: Request,
+    annotated: bool = Query(default=False),
+) -> StreamingResponse:
     cam = _get_active_camera()
     if cam is None or not cam.is_available():
         raise HTTPException(status_code=503, detail="Raspberry Pi camera stream is not available")
 
     async def _guarded_stream():
         stream = cam.stream_mjpeg()
+        buf = b""
         try:
             async for chunk in stream:
                 if await request.is_disconnected():
                     break
-                yield chunk
+                if not annotated:
+                    yield chunk
+                    continue
+
+                buf += chunk
+                while True:
+                    soi = buf.find(b"\xff\xd8")
+                    if soi == -1:
+                        buf = b""
+                        break
+                    eoi = buf.find(b"\xff\xd9", soi + 2)
+                    if eoi == -1:
+                        buf = buf[soi:]
+                        break
+                    jpeg_bytes = buf[soi : eoi + 2]
+                    buf = buf[eoi + 2 :]
+                    status_label = f"{automation.config.mode} | {automation.phase}"
+                    out_jpeg, _ = automation.detector.annotate_jpeg(jpeg_bytes, status_text=status_label)
+                    yield (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        + f"Content-Length: {len(out_jpeg)}\r\n\r\n".encode("ascii")
+                        + out_jpeg
+                        + b"\r\n"
+                    )
         except (asyncio.CancelledError, GeneratorExit):
             return
         finally:

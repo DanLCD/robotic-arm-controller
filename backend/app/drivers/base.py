@@ -55,6 +55,14 @@ class ArmDriver(ABC):
     def get_telemetry(self) -> ArmTelemetry:
         """Return the latest telemetry snapshot."""
 
+    async def set_belt(self, running: bool, speed_hz: int, direction: int = 1) -> None:
+        """Optional conveyor belt TB6600 stepper control (supported by Pi & Mock drivers)."""
+        raise NotImplementedError(f"Driver '{self.driver_type}' does not support conveyor belt control")
+
+    async def set_gate(self, color: str, angle: float) -> None:
+        """Optional sorting diverter servo control (supported by Pi & Mock drivers)."""
+        raise NotImplementedError(f"Driver '{self.driver_type}' does not support sorting gates")
+
 
 class CameraStreamProvider(ABC):
     """Abstract interface for future Raspberry Pi camera video streaming."""

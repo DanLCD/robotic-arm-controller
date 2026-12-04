@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Arm3DViewport, type ControlMode } from './components/Arm3DViewport';
+import { AutomationPanel } from './components/AutomationPanel';
 import { CameraPanel } from './components/CameraPanel';
 import { JointControls } from './components/JointControls';
 import { TopBar } from './components/TopBar';
@@ -27,6 +28,7 @@ export function App() {
   const [targetAngles, setTargetAngles] = useState<number[]>(INITIAL_ANGLES);
   const [speedDps, setSpeedDps] = useState<number>(45);
   const [controlMode, setControlMode] = useState<ControlMode>('joint');
+  const [sidebarTab, setSidebarTab] = useState<'joints' | 'automation'>('joints');
   const [liveSync, setLiveSync] = useState<boolean>(true);
   const [cameraOpen, setCameraOpen] = useState<boolean>(false);
   const lastSpatialSendRef = useRef<number>(0);
@@ -133,18 +135,51 @@ export function App() {
           </div>
         </section>
 
-        {/* Fixed-Width Right Sidebar: Joint Controls */}
-        <aside className="min-h-0 w-full shrink-0 lg:w-[320px]">
-          <JointControls
-            angles={targetAngles}
-            liveAngles={liveAngles}
-            speedDps={speedDps}
-            state={armState}
-            connected={connected}
-            spatialMode={controlMode === 'spatial'}
-            onAngleChange={handleAngleChange}
-            onSpeedChange={handleSpeedChange}
-          />
+        {/* Fixed-Width Right Sidebar: Joints | Automation */}
+        <aside className="flex min-h-0 w-full shrink-0 flex-col gap-2 lg:w-[320px]">
+          <div className="flex h-8 shrink-0 items-center rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#19191b] p-1">
+            <button
+              type="button"
+              onClick={() => setSidebarTab('joints')}
+              className={`h-6 flex-1 rounded-[5px] text-xs font-medium transition-colors duration-150 ${
+                sidebarTab === 'joints'
+                  ? 'bg-[#232325] text-[#ededed] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                  : 'text-[#85858b] hover:text-[#ededed]'
+              }`}
+            >
+              Joints
+            </button>
+            <button
+              type="button"
+              onClick={() => setSidebarTab('automation')}
+              className={`h-6 flex-1 rounded-[5px] text-xs font-medium transition-colors duration-150 ${
+                sidebarTab === 'automation'
+                  ? 'bg-[#232325] text-[#e5a93c] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                  : 'text-[#85858b] hover:text-[#ededed]'
+              }`}
+            >
+              Conveyor & Auto
+            </button>
+          </div>
+
+          <div className="flex-1 min-h-0">
+            {sidebarTab === 'joints' ? (
+              <JointControls
+                angles={targetAngles}
+                liveAngles={liveAngles}
+                speedDps={speedDps}
+                state={armState}
+                connected={connected}
+                spatialMode={controlMode === 'spatial'}
+                onAngleChange={handleAngleChange}
+                onSpeedChange={handleSpeedChange}
+              />
+            ) : (
+              <div className="flex h-full flex-col rounded-xl border border-[rgba(237,237,237,0.08)] bg-[#19191b] p-3">
+                <AutomationPanel connected={connected} locked={locked} />
+              </div>
+            )}
+          </div>
         </aside>
       </main>
 

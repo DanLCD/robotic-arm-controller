@@ -22,6 +22,7 @@ export function CameraPanel({ open, available, streamUrl, onClose }: CameraPanel
   const [pos, setPos] = useState({ x: 24, y: 72 });
   const [size, setSize] = useState({ width: 384, height: 256 });
   const [poppedOut, setPoppedOut] = useState(false);
+  const [annotated, setAnnotated] = useState(false);
   const [streamNonce, setStreamNonce] = useState<number>(() => Date.now());
   const [reconnecting, setReconnecting] = useState(false);
 
@@ -98,8 +99,12 @@ export function CameraPanel({ open, available, streamUrl, onClose }: CameraPanel
     };
   }, []);
 
-  const cacheBustedUrl = streamUrl
-    ? `${streamUrl}${streamUrl.includes('?') ? '&' : '?'}t=${streamNonce}`
+  const effectiveStreamUrl = streamUrl
+    ? `${streamUrl}${annotated ? `${streamUrl.includes('?') ? '&' : '?'}annotated=1` : ''}`
+    : null;
+
+  const cacheBustedUrl = effectiveStreamUrl
+    ? `${effectiveStreamUrl}${effectiveStreamUrl.includes('?') ? '&' : '?'}t=${streamNonce}`
     : null;
 
   // Pop-out window lifecycle with explicit stream teardown on close
@@ -141,8 +146,8 @@ export function CameraPanel({ open, available, streamUrl, onClose }: CameraPanel
     win.document.body.style.alignItems = 'center';
     win.document.body.style.justifyContent = 'center';
 
-    const popupUrl = streamUrl
-      ? `${streamUrl}${streamUrl.includes('?') ? '&' : '?'}t=${Date.now()}`
+    const popupUrl = effectiveStreamUrl
+      ? `${effectiveStreamUrl}${effectiveStreamUrl.includes('?') ? '&' : '?'}t=${Date.now()}`
       : null;
 
     if (available && popupUrl) {
@@ -171,7 +176,7 @@ export function CameraPanel({ open, available, streamUrl, onClose }: CameraPanel
         win.close();
       }
     };
-  }, [poppedOut, available, streamUrl]);
+  }, [poppedOut, available, effectiveStreamUrl]);
 
   const handleStreamError = () => {
     if (!open || poppedOut || !available) return;
@@ -252,15 +257,32 @@ export function CameraPanel({ open, available, streamUrl, onClose }: CameraPanel
 
         <div className="flex items-center gap-1">
           {available && (
-            <button
-              type="button"
-              onClick={bumpStream}
-              title="Reconnect camera stream"
-              aria-label="Reconnect camera stream"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#85858b] transition-colors duration-150 hover:bg-[#232325] hover:text-[#ededed]"
-            >
-              <RefreshCw size={15} strokeWidth={1.5} />
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setAnnotated((v) => !v);
+                  bumpStream();
+                }}
+                title="Toggle color detection ROI overlay"
+                className={`h-7 rounded-md px-2 text-xs font-medium transition-colors duration-150 ${
+                  annotated
+                    ? 'bg-[#232325] text-[#e5a93c] border border-[rgba(237,237,237,0.12)]'
+                    : 'text-[#85858b] hover:bg-[#232325] hover:text-[#ededed]'
+                }`}
+              >
+                Overlay
+              </button>
+              <button
+                type="button"
+                onClick={bumpStream}
+                title="Reconnect camera stream"
+                aria-label="Reconnect camera stream"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#85858b] transition-colors duration-150 hover:bg-[#232325] hover:text-[#ededed]"
+              >
+                <RefreshCw size={15} strokeWidth={1.5} />
+              </button>
+            </>
           )}
           <button
             type="button"

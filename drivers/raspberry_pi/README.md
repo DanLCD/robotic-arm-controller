@@ -14,7 +14,13 @@ Runs on the Raspberry Pi Model 3B+ to drive all 6 heavy-duty servos using **hard
 | **J3** | Wrist Pitch | Orange / Yellow | `GPIO 22` | **Pin 15** | Yes |
 | **J4** | Wrist Roll | Orange / Yellow | `GPIO 23` | **Pin 16** | No |
 | **J5** | Gripper | Orange / Yellow | `GPIO 24` | **Pin 18** | No |
-| **GND** | Common Ground | Brown / Black | `GND` | **Pin 14** *(or Pin 6 / 9 / 20)* | — |
+| **TB6600** | Belt `PUL+` (Step) | Signal | `GPIO 5` | **Pin 29** | — |
+| **TB6600** | Belt `DIR+` (Direction) | Signal | `GPIO 6` | **Pin 31** | — |
+| **TB6600** | Belt `ENA+` (Enable) | Signal | `GPIO 13` | **Pin 33** | — |
+| **Gate R** | Red Sorting Servo | Orange / Yellow | `GPIO 19` | **Pin 35** | No |
+| **Gate B** | Blue Sorting Servo | Orange / Yellow | `GPIO 26` | **Pin 37** | No |
+| **Gate Y** | Yellow Sorting Servo | Orange / Yellow | `GPIO 25` | **Pin 22** | No |
+| **GND** | Common Ground | Brown / Black | `GND` | **Pin 14 / 30 / 34 / 39** | — |
 
 ### Power Safety (Critical)
 - **Never** power heavy-duty servos from the Raspberry Pi's `5V` (Pins 2 & 4) or `3.3V` pins — peak servo current will brown out or damage the Pi.

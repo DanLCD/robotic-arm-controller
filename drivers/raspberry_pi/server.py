@@ -14,14 +14,16 @@ from fastapi.responses import StreamingResponse
 from bt_server import PiBluetoothServer
 from camera import PiCameraStreamer
 from config import DEFAULT_SPEED_DPS, EDGE_HOST, EDGE_PORT, SERVO_CONFIGS, TELEMETRY_HZ
+from conveyor_controller import PiConveyorController
 from servo_controller import PiServoController
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
 controller = PiServoController()
+conveyor = PiConveyorController()
 camera = PiCameraStreamer()
-bt_server = PiBluetoothServer(controller, camera)
+bt_server = PiBluetoothServer(controller, camera, conveyor)
 clients: set[WebSocket] = set()
 _broadcast_task: asyncio.Task[None] | None = None
 
@@ -46,6 +48,7 @@ async def _broadcast_loop() -> None:
 async def lifespan(_app: FastAPI):
     global _broadcast_task
     await controller.start()
+    conveyor.start()
     camera.start()
     if os.environ.get("ARM_BT_ENABLED", "1") != "0":
         bt_server.start()
@@ -61,6 +64,7 @@ async def lifespan(_app: FastAPI):
                 pass
         bt_server.stop()
         camera.stop()
+        conveyor.stop()
         await controller.stop()
 
 
@@ -124,8 +128,17 @@ async def arm_ws(websocket: WebSocket) -> None:
                     controller.home()
                 elif cmd == "estop":
                     controller.estop()
+                    conveyor.estop()
                 elif cmd == "reset":
                     controller.reset()
+                elif cmd == "set_belt":
+                    conveyor.set_belt(
+                        running=bool(msg.get("running", False)),
+                        speed_hz=msg.get("speed_hz"),
+                        direction=int(msg.get("direction", 1)),
+                    )
+                elif cmd == "set_gate":
+                    conveyor.set_gate(str(msg["color"]), float(msg["angle"]))
                 else:
                     await websocket.send_text(
                         json.dumps({"type": "error", "message": f"Unknown command: {cmd}"})
