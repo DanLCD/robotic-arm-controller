@@ -2,6 +2,7 @@
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(git -C "$DIR" rev-parse --show-toplevel 2>/dev/null || echo "$DIR")"
 RUN_USER="${SUDO_USER:-$USER}"
 
 if [ ! -x "$DIR/.venv/bin/uvicorn" ]; then
@@ -11,6 +12,7 @@ fi
 
 echo "========================================================"
 echo "  Installing Robotic Arm Edge Autostart Service"
+echo "  Repo Dir   : $REPO_DIR"
 echo "  Working Dir: $DIR"
 echo "  User       : $RUN_USER"
 echo "========================================================"
@@ -27,6 +29,8 @@ Type=simple
 User=$RUN_USER
 WorkingDirectory=$DIR
 Environment=PYTHONUNBUFFERED=1
+# Best-effort git pull on boot (10s timeout; '-' allows booting offline over Bluetooth)
+ExecStartPre=-/usr/bin/timeout 10 /usr/bin/git -C $REPO_DIR pull --ff-only
 ExecStart=$DIR/.venv/bin/uvicorn server:app --host 0.0.0.0 --port 8001
 Restart=always
 RestartSec=3
@@ -41,7 +45,7 @@ sudo systemctl enable robotic-arm-edge.service
 sudo systemctl restart robotic-arm-edge.service
 
 echo
-echo "Autostart service installed and started!"
+echo "Autostart service installed and started (with auto git pull on boot)!"
 echo "  Check status : sudo systemctl status robotic-arm-edge"
 echo "  View logs    : sudo journalctl -u robotic-arm-edge -f"
 echo "  Stop service : sudo systemctl stop robotic-arm-edge"

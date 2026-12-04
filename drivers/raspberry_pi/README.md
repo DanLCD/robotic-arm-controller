@@ -50,7 +50,7 @@ Runs on the Raspberry Pi Model 3B+ to drive all 6 heavy-duty servos using **hard
    ```bash
    ./start_pi.sh
    ```
-   Or install it as a systemd service so it **starts automatically on every boot**:
+   Or install it as a systemd service so it **automatically runs `git pull --ff-only` and starts on every boot** (safe offline too, with a 10s timeout):
    ```bash
    chmod +x install_service.sh
    ./install_service.sh
