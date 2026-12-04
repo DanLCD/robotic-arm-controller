@@ -4,7 +4,7 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import TypeAdapter, ValidationError
@@ -192,13 +192,34 @@ async def get_camera_status() -> dict[str, Any]:
 
 
 @app.get("/api/camera/stream")
-async def get_camera_stream() -> StreamingResponse:
+async def get_camera_stream(request: Request) -> StreamingResponse:
     cam = _get_active_camera()
     if cam is None or not cam.is_available():
         raise HTTPException(status_code=503, detail="Raspberry Pi camera stream is not available")
+
+    async def _guarded_stream():
+        stream = cam.stream_mjpeg()
+        try:
+            async for chunk in stream:
+                if await request.is_disconnected():
+                    break
+                yield chunk
+        except (asyncio.CancelledError, GeneratorExit):
+            return
+        finally:
+            try:
+                await stream.aclose()
+            except Exception:
+                pass
+
     return StreamingResponse(
-        cam.stream_mjpeg(),
+        _guarded_stream(),
         media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 

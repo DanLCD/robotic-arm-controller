@@ -8,7 +8,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 
 from bt_server import PiBluetoothServer
@@ -90,12 +90,17 @@ async def health() -> dict:
 
 
 @app.get("/camera/mjpeg")
-async def camera_mjpeg() -> StreamingResponse:
+async def camera_mjpeg(request: Request) -> StreamingResponse:
     if not camera.is_available:
         raise HTTPException(status_code=503, detail="Camera is not available on this Raspberry Pi")
     return StreamingResponse(
-        camera.mjpeg_generator(),
+        camera.mjpeg_generator(is_disconnected=request.is_disconnected),
         media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "Pragma": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 

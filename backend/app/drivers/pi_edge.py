@@ -62,12 +62,20 @@ class PiCameraStreamProvider(CameraStreamProvider):
         if not self._http_base:
             raise RuntimeError("Raspberry Pi camera URL is not configured")
         upstream = f"{self._http_base}/camera/mjpeg"
-        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=5.0, read=None, write=5.0, pool=5.0)) as client:
-            async with client.stream("GET", upstream) as response:
-                response.raise_for_status()
-                async for chunk in response.aiter_bytes(chunk_size=16384):
-                    if chunk:
-                        yield chunk
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=5.0, read=15.0, write=5.0, pool=5.0)
+            ) as client:
+                async with client.stream("GET", upstream) as response:
+                    response.raise_for_status()
+                    async for chunk in response.aiter_bytes(chunk_size=16384):
+                        if chunk:
+                            yield chunk
+        except (asyncio.CancelledError, GeneratorExit):
+            return
+        except httpx.HTTPError as exc:
+            logger.debug("Upstream Pi MJPEG stream closed (%s): %s", upstream, exc)
+            return
 
 
 class PiEdgeDriver(ArmDriver):

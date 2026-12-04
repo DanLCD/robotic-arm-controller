@@ -41,6 +41,8 @@ Requires=bluetooth.service
 [Service]
 Type=simple
 ExecStart=/usr/bin/bt-agent -c DisplayOnly -p /etc/bluetooth/pin.conf
+KillSignal=SIGKILL
+TimeoutStopSec=3
 Restart=on-failure
 RestartSec=3
 

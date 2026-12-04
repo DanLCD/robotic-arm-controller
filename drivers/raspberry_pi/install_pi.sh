@@ -16,6 +16,13 @@ sudo apt-get install -y pigpio python3-pigpio python3-venv python3-pil
 sudo apt-get install -y python3-picamera2 || echo "[WARN] python3-picamera2 not available; install opencv-python-headless for USB webcam."
 
 echo "[2/3] Enabling and starting pigpiod daemon (hardware-timed DMA PWM)..."
+sudo mkdir -p /etc/systemd/system/pigpiod.service.d
+cat <<'EOF' | sudo tee /etc/systemd/system/pigpiod.service.d/fast-stop.conf >/dev/null
+[Service]
+KillSignal=SIGKILL
+TimeoutStopSec=3
+EOF
+sudo systemctl daemon-reload
 sudo systemctl enable pigpiod
 sudo systemctl restart pigpiod
 

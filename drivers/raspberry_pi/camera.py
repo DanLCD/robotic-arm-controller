@@ -7,7 +7,7 @@ import io
 import logging
 import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 from config import CAMERA_FPS, CAMERA_HEIGHT, CAMERA_JPEG_QUALITY, CAMERA_WIDTH
 
@@ -78,8 +78,10 @@ class PiCameraStreamer:
 
         try:
             cam = Picamera2()
+            # In libcamera/Picamera2, 'BGR888' stores pixels in [R, G, B] memory order
+            # matching PIL.Image.fromarray() (whereas 'RGB888' swaps Red and Blue).
             cfg = cam.create_video_configuration(
-                main={"size": (CAMERA_WIDTH, CAMERA_HEIGHT), "format": "RGB888"}
+                main={"size": (CAMERA_WIDTH, CAMERA_HEIGHT), "format": "BGR888"}
             )
             cam.configure(cfg)
             cam.start()
@@ -147,20 +149,29 @@ class PiCameraStreamer:
 
         return None
 
-    async def mjpeg_generator(self) -> AsyncIterator[bytes]:
+    async def mjpeg_generator(
+        self,
+        is_disconnected: Callable[[], Awaitable[bool]] | None = None,
+    ) -> AsyncIterator[bytes]:
         last_seq = -1
-        while self._running:
-            with self._lock:
-                frame = self._latest_frame
-                seq = self._frame_seq
+        try:
+            while self._running:
+                if is_disconnected is not None and await is_disconnected():
+                    break
 
-            if frame is not None and seq != last_seq:
-                last_seq = seq
-                yield (
-                    b"--frame\r\n"
-                    b"Content-Type: image/jpeg\r\n"
-                    + f"Content-Length: {len(frame)}\r\n\r\n".encode("ascii")
-                    + frame
-                    + b"\r\n"
-                )
-            await asyncio.sleep(1.0 / max(1, CAMERA_FPS))
+                with self._lock:
+                    frame = self._latest_frame
+                    seq = self._frame_seq
+
+                if frame is not None and seq != last_seq:
+                    last_seq = seq
+                    yield (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        + f"Content-Length: {len(frame)}\r\n\r\n".encode("ascii")
+                        + frame
+                        + b"\r\n"
+                    )
+                await asyncio.sleep(1.0 / max(1, CAMERA_FPS))
+        except (asyncio.CancelledError, GeneratorExit):
+            return
