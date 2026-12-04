@@ -190,8 +190,8 @@ export function TopBar({
             setSelectedMode(next);
             if (next === 'mock') {
               onSwitchDriver('mock');
-            } else if (next === 'serial' && effectivePort) {
-              onSwitchDriver('serial', effectivePort);
+            } else if ((next === 'serial' || next === 'pi_bluetooth') && effectivePort) {
+              onSwitchDriver(next, effectivePort);
             } else if (next === 'pi_edge' && piUrl.trim()) {
               onSwitchDriver('pi_edge', undefined, piUrl.trim());
             }
@@ -202,7 +202,8 @@ export function TopBar({
         >
           <option value="mock">Simulator</option>
           <option value="serial">Arduino Mega</option>
-          <option value="pi_edge">Raspberry Pi</option>
+          <option value="pi_edge">Raspberry Pi (Wi-Fi)</option>
+          <option value="pi_bluetooth">Raspberry Pi (Bluetooth)</option>
         </select>
 
         {selectedMode === 'pi_edge' ? (
@@ -239,7 +240,7 @@ export function TopBar({
               value={effectivePort}
               onChange={(e) => setSelectedPort(e.target.value)}
               disabled={!connected || ports.length === 0}
-              aria-label="Serial port"
+              aria-label={selectedMode === 'pi_bluetooth' ? 'Bluetooth COM port' : 'Serial port'}
               className="h-8 w-44 rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-2 font-mono text-xs text-[#ededed] transition-colors duration-150 hover:border-[rgba(237,237,237,0.16)] disabled:opacity-40"
             >
               {ports.length === 0 ? (
@@ -255,30 +256,34 @@ export function TopBar({
             <button
               type="button"
               onClick={onRefreshPorts}
-              title="Refresh serial ports"
-              aria-label="Refresh serial ports"
+              title="Refresh serial & Bluetooth ports"
+              aria-label="Refresh serial & Bluetooth ports"
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] text-[#a1a1a6] transition-colors duration-150 hover:border-[rgba(237,237,237,0.16)] hover:text-[#ededed]"
             >
               <RefreshCw size={16} strokeWidth={1.5} />
             </button>
             {effectivePort &&
-              (driver !== 'serial' ||
+              (driver !== (selectedMode === 'pi_bluetooth' ? 'pi_bluetooth' : 'serial') ||
                 state === 'DISCONNECTED' ||
-                effectivePort !== activePort) && (
+                (activePort !== effectivePort && activePort !== `BT:${effectivePort}`)) && (
                 <button
                   type="button"
                   onClick={() => {
-                    setSelectedMode('serial');
-                    onSwitchDriver('serial', effectivePort);
+                    const targetDriver =
+                      selectedMode === 'pi_bluetooth' ? 'pi_bluetooth' : 'serial';
+                    setSelectedMode(targetDriver);
+                    onSwitchDriver(targetDriver, effectivePort);
                   }}
                   disabled={!connected}
                   className={`inline-flex h-8 items-center rounded-lg px-3 text-xs font-medium transition-colors duration-150 disabled:opacity-40 ${
-                    driver === 'serial' && state === 'DISCONNECTED'
+                    (driver === 'serial' || driver === 'pi_bluetooth') &&
+                    state === 'DISCONNECTED'
                       ? 'bg-[#e5a93c] text-[#141415] hover:bg-[#edb854]'
                       : 'border border-[rgba(237,237,237,0.16)] bg-[#232325] text-[#ededed] hover:bg-[#2c2c30]'
                   }`}
                 >
-                  {driver === 'serial' && state === 'DISCONNECTED'
+                  {(driver === 'serial' || driver === 'pi_bluetooth') &&
+                  state === 'DISCONNECTED'
                     ? 'Reconnect'
                     : 'Connect'}
                 </button>

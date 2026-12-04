@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import StreamingResponse
 
+from bt_server import PiBluetoothServer
 from camera import PiCameraStreamer
 from config import DEFAULT_SPEED_DPS, EDGE_HOST, EDGE_PORT, SERVO_CONFIGS, TELEMETRY_HZ
 from servo_controller import PiServoController
@@ -19,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 controller = PiServoController()
 camera = PiCameraStreamer()
+bt_server = PiBluetoothServer(controller, camera)
 clients: set[WebSocket] = set()
 _broadcast_task: asyncio.Task[None] | None = None
 
@@ -44,6 +47,8 @@ async def lifespan(_app: FastAPI):
     global _broadcast_task
     await controller.start()
     camera.start()
+    if os.environ.get("ARM_BT_ENABLED", "1") != "0":
+        bt_server.start()
     _broadcast_task = asyncio.create_task(_broadcast_loop())
     try:
         yield
@@ -54,6 +59,7 @@ async def lifespan(_app: FastAPI):
                 await _broadcast_task
             except asyncio.CancelledError:
                 pass
+        bt_server.stop()
         camera.stop()
         await controller.stop()
 
@@ -68,6 +74,8 @@ async def health() -> dict:
         "hardware": controller.hardware_mode,
         "camera_available": camera.is_available,
         "camera_backend": camera.backend_name,
+        "bluetooth_listening": bt_server.is_available,
+        "bluetooth_client_connected": bt_server.client_connected,
         "pins": [
             {
                 "joint": f"J{c.joint_id}",

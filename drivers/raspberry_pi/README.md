@@ -44,4 +44,22 @@ Runs on the Raspberry Pi Model 3B+ to drive all 6 heavy-duty servos using **hard
    ```bash
    ./start_pi.sh
    ```
-4. In the PC web UI (`http://localhost:5173`), switch the TopBar driver dropdown to **Raspberry Pi**, enter `<pi-ip>:8001` (e.g., `192.168.1.50:8001`), and click **Connect**. Click **Camera** in the TopBar to open the live MJPEG video feed!
+4. **Connect over Wi-Fi / Ethernet**: In the PC web UI (`http://localhost:5173`), switch the TopBar driver dropdown to **Raspberry Pi (Wi-Fi)**, enter `<pi-ip>:8001` (e.g., `192.168.1.50:8001`), and click **Connect**. Click **Camera** in the TopBar to open the live MJPEG video feed.
+
+---
+
+## Connecting Over Bluetooth (No Wi-Fi Required)
+
+The Raspberry Pi 3B+ edge server also runs a built-in **Bluetooth Classic SPP (RFCOMM channel 1)** listener automatically alongside the Wi-Fi server — supporting 6-DOF control, 20 Hz telemetry, E-Stop, and a live low-bandwidth MJPEG camera feed (`320×240 @ ~6 FPS`).
+
+1. **One-time Bluetooth setup on the Raspberry Pi**:
+   ```bash
+   chmod +x bluetooth_setup.sh
+   ./bluetooth_setup.sh
+   ```
+2. **Pair on Windows PC**:
+   - Open **Settings → Bluetooth & devices → Add device → Bluetooth** and pair with your Raspberry Pi.
+   - Open **More Bluetooth settings → COM Ports** tab and note the **Outgoing** COM port (e.g., `COM5 — Standard Serial over Bluetooth link`).
+3. **Connect from the Web UI**:
+   - Start `./start_pi.sh` on the Raspberry Pi.
+   - In the TopBar driver dropdown, select **Raspberry Pi (Bluetooth)**, choose the paired Bluetooth COM port (click Refresh if needed), and click **Connect**.

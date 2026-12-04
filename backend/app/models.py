@@ -2,7 +2,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 ArmState = Literal["DISCONNECTED", "READY", "MOVING", "ESTOPPED"]
-DriverType = Literal["mock", "serial", "pi_edge"]
+DriverType = Literal["mock", "serial", "pi_edge", "pi_bluetooth"]
 
 
 class ArmTelemetry(BaseModel):

@@ -87,3 +87,21 @@ def test_normalize_pi_urls() -> None:
         "https://arm.example.com",
         "wss://arm.example.com/ws/arm",
     )
+
+
+def test_parse_bt_frames_telemetry_and_camera() -> None:
+    import base64
+    from app.drivers.pi_bluetooth import parse_bt_frame
+
+    kind, payload = parse_bt_frame("<TEL:90.0,130.0,180.0,0.0,90.0,75.0,READY,1>")
+    assert kind == "TEL"
+    angles, state, cam_avail = payload
+    assert angles == [90.0, 130.0, 180.0, 0.0, 90.0, 75.0]
+    assert state == "READY"
+    assert cam_avail is True
+
+    fake_jpeg = b"\xff\xd8\xff\xe0test-jpeg\xff\xd9"
+    b64 = base64.b64encode(fake_jpeg).decode("ascii")
+    img_kind, img_bytes = parse_bt_frame(f"<IMG:{b64}>")
+    assert img_kind == "IMG"
+    assert img_bytes == fake_jpeg

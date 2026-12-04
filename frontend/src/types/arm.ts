@@ -1,5 +1,5 @@
 export type ArmState = 'DISCONNECTED' | 'READY' | 'MOVING' | 'ESTOPPED';
-export type DriverType = 'mock' | 'serial' | 'pi_edge';
+export type DriverType = 'mock' | 'serial' | 'pi_edge' | 'pi_bluetooth';
 
 export interface JointConfig {
   id: number;

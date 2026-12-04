@@ -36,6 +36,10 @@ class PiCameraStreamer:
     def backend_name(self) -> str:
         return self._backend
 
+    def get_latest_frame(self) -> bytes | None:
+        with self._lock:
+            return self._latest_frame
+
     def start(self) -> None:
         if self._try_start_picamera2() or self._try_start_opencv():
             self._running = True

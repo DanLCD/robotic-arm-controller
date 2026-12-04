@@ -10,8 +10,9 @@ from fastapi.responses import StreamingResponse
 from pydantic import TypeAdapter, ValidationError
 
 from app.config import DEFAULT_JOINTS, JointConfig, settings
-from app.drivers.base import ArmDriver
+from app.drivers.base import ArmDriver, CameraStreamProvider
 from app.drivers.mock_driver import MockArmDriver
+from app.drivers.pi_bluetooth import PiBluetoothDriver
 from app.drivers.pi_edge import PiEdgeDriver
 from app.drivers.serial_mega import SerialMegaDriver, list_serial_ports
 from app.models import (
@@ -76,6 +77,10 @@ class ArmManager:
                 new_driver = SerialMegaDriver(port=port, baudrate=settings.serial_baud)
             elif driver_type == "pi_edge":
                 new_driver = PiEdgeDriver(pi_url=pi_url)
+            elif driver_type == "pi_bluetooth":
+                if not port:
+                    raise ValueError("Bluetooth COM port must be specified for 'pi_bluetooth' driver")
+                new_driver = PiBluetoothDriver(port=port, baudrate=settings.serial_baud)
             else:
                 raise ValueError(f"Unsupported driver type: {driver_type}")
 
@@ -170,22 +175,29 @@ async def get_ports() -> list[SerialPortInfo]:
     return list_serial_ports()
 
 
+def _get_active_camera() -> CameraStreamProvider | None:
+    cam = getattr(manager.driver, "camera", None)
+    return cam if isinstance(cam, CameraStreamProvider) else None
+
+
 @app.get("/api/camera/status")
 async def get_camera_status() -> dict[str, Any]:
-    if isinstance(manager.driver, PiEdgeDriver):
+    cam = _get_active_camera()
+    if cam is not None:
         return {
-            "available": manager.driver.camera.is_available(),
-            "stream_url": manager.driver.camera.get_stream_url(),
+            "available": cam.is_available(),
+            "stream_url": cam.get_stream_url(),
         }
     return {"available": False, "stream_url": None}
 
 
 @app.get("/api/camera/stream")
 async def get_camera_stream() -> StreamingResponse:
-    if not isinstance(manager.driver, PiEdgeDriver) or not manager.driver.camera.is_available():
+    cam = _get_active_camera()
+    if cam is None or not cam.is_available():
         raise HTTPException(status_code=503, detail="Raspberry Pi camera stream is not available")
     return StreamingResponse(
-        manager.driver.camera.stream_mjpeg(),
+        cam.stream_mjpeg(),
         media_type="multipart/x-mixed-replace; boundary=frame",
     )
 
