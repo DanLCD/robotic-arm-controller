@@ -18,6 +18,130 @@ interface CameraPanelProps {
 const MIN_W = 280;
 const MIN_H = 192;
 
+interface EmbeddedCameraViewProps {
+  available: boolean;
+  streamUrl?: string | null;
+  defaultAnnotated?: boolean;
+}
+
+export function EmbeddedCameraView({
+  available,
+  streamUrl,
+  defaultAnnotated = true,
+}: EmbeddedCameraViewProps) {
+  const [annotated, setAnnotated] = useState(defaultAnnotated);
+  const [streamNonce, setStreamNonce] = useState<number>(() => Date.now());
+  const [reconnecting, setReconnecting] = useState(false);
+
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const retryTimerRef = useRef<number | null>(null);
+
+  const bumpStream = useCallback(() => {
+    setReconnecting(false);
+    setStreamNonce(Date.now() + Math.floor(Math.random() * 1000));
+  }, []);
+
+  useEffect(() => {
+    bumpStream();
+    return () => {
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+      if (imgRef.current) {
+        imgRef.current.src = '';
+      }
+    };
+  }, [bumpStream]);
+
+  const effectiveStreamUrl = streamUrl
+    ? `${streamUrl}${annotated ? `${streamUrl.includes('?') ? '&' : '?'}annotated=1` : ''}`
+    : null;
+  const cacheBustedUrl = effectiveStreamUrl
+    ? `${effectiveStreamUrl}${effectiveStreamUrl.includes('?') ? '&' : '?'}t=${streamNonce}`
+    : null;
+
+  const handleStreamError = () => {
+    if (!available) return;
+    setReconnecting(true);
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+    }
+    retryTimerRef.current = window.setTimeout(() => {
+      bumpStream();
+    }, 1500);
+  };
+
+  return (
+    <div className="relative flex h-full w-full min-h-[340px] lg:min-h-0 flex-col overflow-hidden rounded-xl border border-[rgba(237,237,237,0.08)] bg-[#0f0f10]">
+      {/* Header Overlay Bar */}
+      <div className="flex h-10 shrink-0 items-center justify-between border-b border-[rgba(237,237,237,0.08)] bg-[#19191b] px-4">
+        <div className="flex items-center gap-2">
+          <span
+            className="h-2 w-2 rounded-full"
+            style={{ backgroundColor: available ? '#4cc38a' : '#85858b' }}
+          />
+          <span className="text-xs font-medium text-[#ededed]">Camera feed</span>
+          <span className="font-mono text-xs text-[#85858b]">
+            {reconnecting ? 'Reconnecting' : available ? 'Live' : 'Offline'}
+          </span>
+        </div>
+
+        {available && (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setAnnotated((v) => !v);
+                bumpStream();
+              }}
+              className={`h-7 rounded-md px-2.5 text-xs font-medium transition-colors duration-150 ${
+                annotated
+                  ? 'border border-[rgba(237,237,237,0.12)] bg-[#232325] text-[#e5a93c]'
+                  : 'text-[#85858b] hover:bg-[#232325] hover:text-[#ededed]'
+              }`}
+            >
+              Overlay
+            </button>
+            <button
+              type="button"
+              onClick={bumpStream}
+              title="Reconnect camera stream"
+              aria-label="Reconnect camera stream"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#85858b] transition-colors duration-150 hover:bg-[#232325] hover:text-[#ededed]"
+            >
+              <RefreshCw size={15} strokeWidth={1.5} />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Live Video Area */}
+      <div className="flex flex-1 min-h-0 items-center justify-center bg-[#0f0f10] p-4">
+        {available && cacheBustedUrl ? (
+          <img
+            ref={imgRef}
+            key={streamNonce}
+            src={cacheBustedUrl}
+            onLoad={() => setReconnecting(false)}
+            onError={handleStreamError}
+            alt="Raspberry Pi camera stream"
+            className="h-full w-full rounded-lg object-contain"
+          />
+        ) : (
+          <div className="flex flex-col items-center justify-center text-center">
+            <VideoOff size={20} strokeWidth={1.5} className="mb-2 text-[#85858b]" />
+            <p className="text-xs font-medium text-[#a1a1a6]">Camera offline</p>
+            <p className="mt-1 text-xs text-[#85858b]">
+              Connect a Raspberry Pi edge node to stream video
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function CameraPanel({ open, available, streamUrl, onClose }: CameraPanelProps) {
   const [pos, setPos] = useState({ x: 24, y: 72 });
   const [size, setSize] = useState({ width: 384, height: 256 });

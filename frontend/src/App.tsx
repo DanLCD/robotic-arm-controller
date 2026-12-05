@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Arm3DViewport, type ControlMode } from './components/Arm3DViewport';
 import { AutomationPanel } from './components/AutomationPanel';
-import { CameraPanel } from './components/CameraPanel';
+import { CameraPanel, EmbeddedCameraView } from './components/CameraPanel';
 import { JointControls } from './components/JointControls';
 import { SettingsModal } from './components/SettingsModal';
 import { TopBar } from './components/TopBar';
 import { useArmSocket } from './hooks/useArmSocket';
 import type { IKSolution } from './kinematics/ikSolver';
 import { DEFAULT_JOINTS, type JointConfig } from './types/arm';
+import type { AutomationMode } from './types/automation';
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? '';
 const INITIAL_ANGLES = DEFAULT_JOINTS.map((j) => j.home_angle);
@@ -32,9 +33,11 @@ export function App() {
   const [speedDps, setSpeedDps] = useState<number>(45);
   const [controlMode, setControlMode] = useState<ControlMode>('joint');
   const [sidebarTab, setSidebarTab] = useState<'joints' | 'automation'>('joints');
+  const [automationMode, setAutomationMode] = useState<AutomationMode>('sorting');
   const [liveSync, setLiveSync] = useState<boolean>(true);
   const [cameraOpen, setCameraOpen] = useState<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [settingsVersion, setSettingsVersion] = useState<number>(0);
   const lastSpatialSendRef = useRef<number>(0);
 
   useEffect(() => {
@@ -124,20 +127,53 @@ export function App() {
       />
 
       <main className="mx-auto flex w-full max-w-[1800px] flex-1 min-h-0 flex-col gap-3 p-4 lg:flex-row">
-        {/* Main Stage: Full-Height 3D Viewport + Status Bar */}
+        {/* Main Stage: Full-Height 3D Viewport / Embedded Camera + Status Bar */}
         <section className="flex flex-1 min-h-0 flex-col gap-3">
-          <div className="flex-1 min-h-0">
-            <Arm3DViewport
-              joints={joints}
-              angles={viewportAngles}
-              state={armState}
-              controlMode={controlMode}
-              locked={locked}
-              liveSync={liveSync}
-              onLiveSyncChange={setLiveSync}
-              onSendPose={() => sendJoints(targetAngles, speedDps)}
-              onSpatialSolve={handleSpatialSolve}
-            />
+          <div className="flex flex-1 min-h-0 flex-col gap-3 lg:flex-row">
+            {sidebarTab === 'joints' ? (
+              <div className="flex-1 min-h-0">
+                <Arm3DViewport
+                  joints={joints}
+                  angles={viewportAngles}
+                  state={armState}
+                  controlMode={controlMode}
+                  locked={locked}
+                  liveSync={liveSync}
+                  onLiveSyncChange={setLiveSync}
+                  onSendPose={() => sendJoints(targetAngles, speedDps)}
+                  onSpatialSolve={handleSpatialSolve}
+                />
+              </div>
+            ) : automationMode === 'arm_pick' ? (
+              <>
+                <div className="min-h-0 w-full lg:w-[40%]">
+                  <Arm3DViewport
+                    joints={joints}
+                    angles={viewportAngles}
+                    state={armState}
+                    controlMode={controlMode}
+                    locked={locked}
+                    liveSync={liveSync}
+                    onLiveSyncChange={setLiveSync}
+                    onSendPose={() => sendJoints(targetAngles, speedDps)}
+                    onSpatialSolve={handleSpatialSolve}
+                  />
+                </div>
+                <div className="min-h-0 w-full lg:w-[60%]">
+                  <EmbeddedCameraView
+                    available={telemetry?.camera_available ?? false}
+                    streamUrl={telemetry?.camera_available ? '/api/camera/stream' : null}
+                  />
+                </div>
+              </>
+            ) : (
+              <div className="flex-1 min-h-0">
+                <EmbeddedCameraView
+                  available={telemetry?.camera_available ?? false}
+                  streamUrl={telemetry?.camera_available ? '/api/camera/stream' : null}
+                />
+              </div>
+            )}
           </div>
 
           {/* Quiet Status Bar pinned below viewport */}
@@ -184,7 +220,7 @@ export function App() {
                   : 'text-[#85858b] hover:text-[#ededed]'
               }`}
             >
-              Conveyor & Auto
+              Automation
             </button>
           </div>
 
@@ -203,16 +239,21 @@ export function App() {
               />
             ) : (
               <div className="flex h-full flex-col rounded-xl border border-[rgba(237,237,237,0.08)] bg-[#19191b] p-3">
-                <AutomationPanel connected={connected} locked={locked} />
+                <AutomationPanel
+                  connected={connected}
+                  locked={locked}
+                  settingsVersion={settingsVersion}
+                  onModeChange={setAutomationMode}
+                />
               </div>
             )}
           </div>
         </aside>
       </main>
 
-      {/* Floating Draggable / Resizable / Pop-Out Camera Window */}
+      {/* Floating Camera Window (only when not already embedded in Automation tab) */}
       <CameraPanel
-        open={cameraOpen}
+        open={cameraOpen && sidebarTab === 'joints'}
         available={telemetry?.camera_available ?? false}
         streamUrl={telemetry?.camera_available ? '/api/camera/stream' : null}
         onClose={() => setCameraOpen(false)}
@@ -226,6 +267,7 @@ export function App() {
         onClose={() => setSettingsOpen(false)}
         onSaved={(updatedJoints) => {
           setJoints(updatedJoints);
+          setSettingsVersion((v) => v + 1);
           setTargetAngles((prev) =>
             prev.map((a, i) => {
               const cfg = updatedJoints[i];

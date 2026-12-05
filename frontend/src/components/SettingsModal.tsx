@@ -33,12 +33,14 @@ export function SettingsModal({
   onSaved,
 }: SettingsModalProps) {
   const [draft, setDraft] = useState<SystemSettings | null>(null);
+  const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setError(null);
+    setDirty(false);
     let active = true;
     (async () => {
       try {
@@ -62,6 +64,7 @@ export function SettingsModal({
     idx: number,
     patch: Partial<Pick<JointConfig, 'min_angle' | 'max_angle' | 'home_angle' | 'inverted'>>
   ) => {
+    setDirty(true);
     setDraft((prev) => {
       if (!prev) return prev;
       const nextJoints = prev.joints.map((j, i) => (i === idx ? { ...j, ...patch } : j));
@@ -74,6 +77,7 @@ export function SettingsModal({
     field: 'closed_angle' | 'open_angle',
     val: number
   ) => {
+    setDirty(true);
     setDraft((prev) => {
       if (!prev) return prev;
       return {
@@ -87,6 +91,7 @@ export function SettingsModal({
   };
 
   const captureLiveAsHome = () => {
+    setDirty(true);
     setDraft((prev) => {
       if (!prev) return prev;
       const nextJoints = prev.joints.map((j, idx) => {
@@ -124,10 +129,30 @@ export function SettingsModal({
         return `J${j.id} (${j.name}): Home (${j.home_angle}°) must be between ${j.min_angle}° and ${j.max_angle}°`;
       }
     }
+    for (const g of GATES) {
+      const cfg = s.gates[g.key];
+      if (cfg.closed_angle < 0 || cfg.closed_angle > 180 || cfg.open_angle < 0 || cfg.open_angle > 180) {
+        return `${g.label}: Closed and Open angles must be within 0°–180°`;
+      }
+    }
     if (s.belt_speed_hz < 100 || s.belt_speed_hz > 3000) {
       return 'Default belt frequency must be between 100 Hz and 3000 Hz';
     }
     return null;
+  };
+
+  const formatApiError = (detail: unknown, fallback: string): string => {
+    if (typeof detail === 'string') return detail;
+    if (Array.isArray(detail)) {
+      return detail
+        .map((item) =>
+          typeof item === 'object' && item !== null && 'msg' in item
+            ? String((item as { msg: unknown }).msg)
+            : String(item)
+        )
+        .join('; ');
+    }
+    return fallback;
   };
 
   const handleSave = async () => {
@@ -147,12 +172,13 @@ export function SettingsModal({
         body: JSON.stringify(draft),
       });
       if (!res.ok) {
-        const detail = await res.json().catch(() => ({ detail: res.statusText }));
-        setError(String(detail.detail ?? 'Failed to save settings'));
+        const body = await res.json().catch(() => ({ detail: `${res.status} ${res.statusText}` }));
+        setError(formatApiError(body.detail, `Save failed (${res.status})`));
         return;
       }
       const saved: SystemSettings = await res.json();
       setDraft(saved);
+      setDirty(false);
       onSaved(saved.joints);
       onClose();
     } catch (err) {
@@ -183,7 +209,7 @@ export function SettingsModal({
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !dirty) onClose();
       }}
     >
       <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[rgba(237,237,237,0.12)] bg-[#19191b] shadow-[0_20px_48px_rgba(0,0,0,0.6)]">
@@ -397,11 +423,12 @@ export function SettingsModal({
                       max={3000}
                       step={50}
                       value={draft.belt_speed_hz}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        setDirty(true);
                         setDraft((prev) =>
                           prev ? { ...prev, belt_speed_hz: Number(e.target.value) } : prev
-                        )
-                      }
+                        );
+                      }}
                       aria-label="Default belt frequency"
                       className="h-7 w-20 rounded border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-2 text-right tabular-nums text-[#ededed]"
                     />
@@ -414,23 +441,25 @@ export function SettingsModal({
                   max={3000}
                   step={50}
                   value={Math.max(100, Math.min(3000, draft.belt_speed_hz))}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    setDirty(true);
                     setDraft((prev) =>
                       prev ? { ...prev, belt_speed_hz: Number(e.target.value) } : prev
-                    )
-                  }
+                    );
+                  }}
                   className="arm-slider w-full"
                 />
               </section>
-
-              {error && (
-                <div className="rounded-lg border border-[#e5484d]/30 bg-[#e5484d]/10 px-3 py-2 text-xs text-[#e5484d]">
-                  {error}
-                </div>
-              )}
             </>
           )}
         </div>
+
+        {/* Always-Visible Error Banner Pinned Above Footer */}
+        {error && (
+          <div className="shrink-0 border-t border-[#e5484d]/30 bg-[#e5484d]/10 px-4 py-2 text-xs text-[#e5484d]">
+            {error}
+          </div>
+        )}
 
         {/* Footer */}
         <div className="flex h-14 shrink-0 items-center justify-between border-t border-[rgba(237,237,237,0.08)] bg-[#141415] px-4">

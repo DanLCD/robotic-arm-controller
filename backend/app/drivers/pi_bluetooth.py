@@ -14,6 +14,9 @@ from app.models import ArmState, ArmTelemetry, DriverType
 
 logger = logging.getLogger(__name__)
 
+BT_HEARTBEAT_INTERVAL_SEC = 2.0  # Send <P> every 2s to keep link awake & feed Pi watchdog
+BT_RX_WATCHDOG_SEC = 6.0         # Mark link DISCONNECTED if no frames arrive for 6s
+
 
 def parse_bt_frame(raw_frame: str) -> tuple[str, Any]:
     """Parse a Bluetooth SPP '<...>' frame from the Raspberry Pi edge node.
@@ -139,7 +142,9 @@ class PiBluetoothDriver(ArmDriver):
         self._serial: serial.Serial | None = None
         self._running = False
         self._reader_task: asyncio.Task[None] | None = None
+        self._heartbeat_task: asyncio.Task[None] | None = None
         self._write_lock = asyncio.Lock()
+        self._last_rx_time: float = 0.0
         self.camera = PiBluetoothCameraProvider(on_stream_toggle=self._set_bt_camera_streaming)
 
         home = [j.home_angle for j in DEFAULT_JOINTS]
@@ -175,7 +180,9 @@ class PiBluetoothDriver(ArmDriver):
 
         self._running = True
         self._state = "READY"
+        self._last_rx_time = time.monotonic()
         self._reader_task = asyncio.create_task(self._read_loop())
+        self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
         try:
             await self.sync_joint_config(DEFAULT_JOINTS)
         except Exception:
@@ -186,20 +193,30 @@ class PiBluetoothDriver(ArmDriver):
         self._serial = None
         if ser is not None:
             try:
+                # Abort any blocked Windows COM read/write before closing handle
+                if hasattr(ser, "cancel_read"):
+                    ser.cancel_read()
+                if hasattr(ser, "cancel_write"):
+                    ser.cancel_write()
+            except Exception:
+                pass
+            try:
                 await asyncio.to_thread(ser.close)
             except Exception:
                 logger.exception("Error closing Bluetooth COM port %s", self._port)
 
     async def disconnect(self) -> None:
         self._running = False
-        task = self._reader_task
-        self._reader_task = None
-        if task is not None and task is not asyncio.current_task():
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+        current = asyncio.current_task()
+        for attr in ("_heartbeat_task", "_reader_task"):
+            task = getattr(self, attr)
+            setattr(self, attr, None)
+            if task is not None and task is not current:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
         await self._close_serial_handle()
         self.camera.set_available(False)
         self._state = "DISCONNECTED"
@@ -302,7 +319,27 @@ class PiBluetoothDriver(ArmDriver):
                 await self._close_serial_handle()
                 break
 
+    async def _heartbeat_loop(self) -> None:
+        """Sends <P> every 2s and tears down the COM port if the Pi stops responding."""
+        while self._running and self._serial is not None:
+            await asyncio.sleep(BT_HEARTBEAT_INTERVAL_SEC)
+            if not self._running:
+                break
+            if time.monotonic() - self._last_rx_time > BT_RX_WATCHDOG_SEC:
+                logger.warning(
+                    "Bluetooth port %s silent for >%.1fs; closing zombified connection.",
+                    self._port,
+                    BT_RX_WATCHDOG_SEC,
+                )
+                await self.disconnect()
+                break
+            try:
+                await self._send_raw(b"<P>\n")
+            except Exception:
+                break
+
     def _handle_frame(self, frame: str) -> None:
+        self._last_rx_time = time.monotonic()
         kind, payload = parse_bt_frame(frame)
         if kind == "TEL":
             angles, state_str, cam_available = payload

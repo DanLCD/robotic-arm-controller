@@ -164,6 +164,13 @@ def test_settings_api_updates_limits_home_inversion_gates_and_belt() -> None:
         assert saved["joints"][1]["min_angle"] == 20.0
         assert saved["joints"][1]["inverted"] is False
         assert saved["gates"]["red"]["open_angle"] == 85.0
+        assert saved["gates"]["red"]["closed_angle"] == 5.0
+
+        # Starting automation must use the saved custom closed_angle (5.0°), not default 0.0°
+        start_state = client.post("/api/automation/start").json()
+        assert start_state["gates"]["red"] == 5.0
+        assert start_state["config"]["gates"]["red"]["open_angle"] == 85.0
+        client.post("/api/automation/stop")
 
         # Verify live clamp_angles enforces updated J1 limits
         clamped = clamp_angles([90, 5, 90, 90, 90, 90])

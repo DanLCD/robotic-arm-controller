@@ -28,9 +28,16 @@ const POSE_ITEMS: { key: keyof ArmPickPoses; label: string }[] = [
 interface AutomationPanelProps {
   connected: boolean;
   locked: boolean;
+  settingsVersion?: number;
+  onModeChange?: (mode: AutomationMode) => void;
 }
 
-export function AutomationPanel({ connected, locked }: AutomationPanelProps) {
+export function AutomationPanel({
+  connected,
+  locked,
+  settingsVersion = 0,
+  onModeChange,
+}: AutomationPanelProps) {
   const [state, setState] = useState<AutomationState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -41,6 +48,7 @@ export function AutomationPanel({ connected, locked }: AutomationPanelProps) {
       if (res.ok) {
         const data: AutomationState = await res.json();
         setState(data);
+        onModeChange?.(data.config.mode);
         setError(null);
       }
     } catch {
@@ -52,7 +60,7 @@ export function AutomationPanel({ connected, locked }: AutomationPanelProps) {
     void fetchState();
     const timer = window.setInterval(fetchState, 600);
     return () => window.clearInterval(timer);
-  }, [fetchState]);
+  }, [fetchState, settingsVersion]);
 
   const callApi = async (path: string, init?: RequestInit) => {
     setBusy(true);
@@ -102,6 +110,7 @@ export function AutomationPanel({ connected, locked }: AutomationPanelProps) {
 
   const handleModeChange = (mode: AutomationMode) => {
     if (state.running) return;
+    onModeChange?.(mode);
     saveConfig({ ...cfg, mode });
   };
 
@@ -298,7 +307,10 @@ export function AutomationPanel({ connected, locked }: AutomationPanelProps) {
 
           {COLORS.map((c) => {
             const g = cfg.gates[c.key];
-            const isOpen = (state.gates[c.key] ?? 0) > (g.closed_angle + g.open_angle) / 2;
+            const currentAngle = state.gates[c.key] ?? g.closed_angle;
+            const isOpen =
+              Math.abs(currentAngle - g.open_angle) <
+              Math.abs(currentAngle - g.closed_angle);
             return (
               <div
                 key={c.key}

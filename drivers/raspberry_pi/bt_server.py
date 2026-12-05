@@ -31,6 +31,7 @@ BT_CAMERA_FPS = 3.5
 BT_CAMERA_SIZE = (240, 180)
 BT_CAMERA_QUALITY = 45
 BT_SEND_TIMEOUT_SEC = 3.0
+BT_CLIENT_TIMEOUT_SEC = 8.0  # Drop zombified client if no heartbeat/command arrives for 8s
 
 
 def _downscale_jpeg_for_bt(jpeg_bytes: bytes) -> bytes:
@@ -167,6 +168,7 @@ class PiBluetoothServer:
         cam_stream_enabled = False
         last_tel = 0.0
         last_cam = 0.0
+        last_rx = time.monotonic()
         tel_interval = 1.0 / TELEMETRY_HZ
         cam_interval = 1.0 / BT_CAMERA_FPS
 
@@ -193,6 +195,7 @@ class PiBluetoothServer:
                     chunk = client_sock.recv(1024)
                     if not chunk:
                         return
+                    last_rx = time.monotonic()
                     rx_buf += chunk.decode("ascii", errors="ignore")
                     while "<" in rx_buf and ">" in rx_buf:
                         start = rx_buf.index("<")
@@ -206,6 +209,14 @@ class PiBluetoothServer:
                     return
 
             now = time.monotonic()
+
+            # Drop zombified / half-open client if no heartbeat (<P>) or command arrives
+            if now - last_rx > BT_CLIENT_TIMEOUT_SEC:
+                logger.warning(
+                    "Bluetooth client silent for %.1fs; closing zombified link to allow reconnect.",
+                    now - last_rx,
+                )
+                return
 
             # 2. Emit 20 Hz telemetry
             if now - last_tel >= tel_interval:

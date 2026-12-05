@@ -246,6 +246,13 @@ async def update_system_settings(payload: SystemSettingsPayload) -> dict[str, An
     except Exception as exc:
         logger.warning("Could not sync joint settings to active driver: %s", exc)
 
+    if not automation.running:
+        for color in ("red", "blue", "yellow"):
+            try:
+                await automation.set_gate(color, updated_cfg.gates[color].closed_angle)
+            except Exception:
+                pass
+
     return await get_system_settings()
 
 

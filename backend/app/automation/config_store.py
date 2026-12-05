@@ -19,7 +19,7 @@ CONFIG_PATH = Path(__file__).resolve().parents[2] / "data" / "automation_config.
 
 class GateTimingConfig(BaseModel):
     travel_delay_s: float = Field(default=0.8, ge=0.0, le=30.0)
-    hold_duration_s: float = Field(default=1.5, ge=0.2, le=15.0)
+    hold_duration_s: float = Field(default=1.5, ge=0.0, le=15.0)
     closed_angle: float = Field(default=0.0, ge=0.0, le=180.0)
     open_angle: float = Field(default=65.0, ge=0.0, le=180.0)
 
