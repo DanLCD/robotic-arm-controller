@@ -157,8 +157,8 @@ class SerialMegaDriver(ArmDriver):
     async def home(self) -> None:
         if self._state == "ESTOPPED":
             raise RuntimeError("Arm is ESTOPPED; send reset before homing")
-        self._targets = [j.home_angle for j in DEFAULT_JOINTS]
-        await self._send_raw(b"<H>\n")
+        home_angles = [j.home_angle for j in DEFAULT_JOINTS]
+        await self.set_joints(home_angles, settings.default_speed_dps)
 
     async def estop(self) -> None:
         self._state = "ESTOPPED"

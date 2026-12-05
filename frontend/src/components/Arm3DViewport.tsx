@@ -4,7 +4,8 @@ import { Canvas } from '@react-three/fiber';
 import { Grid, OrbitControls, TransformControls } from '@react-three/drei';
 import { Send } from 'lucide-react';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
-import type { ArmState } from '../types/arm';
+import type { ArmState, JointConfig } from '../types/arm';
+import { DEFAULT_JOINTS } from '../types/arm';
 import {
   ARM_LINKS,
   computeForwardKinematics,
@@ -16,6 +17,7 @@ import { MechanicalClaw } from './MechanicalClaw';
 export type ControlMode = 'joint' | 'spatial';
 
 interface Arm3DViewportProps {
+  joints?: JointConfig[];
   angles: number[];
   state: ArmState;
   controlMode: ControlMode;
@@ -237,6 +239,7 @@ function RealisticArmModel({ angles, state }: { angles: number[]; state: ArmStat
 }
 
 interface SpatialGizmoLayerProps {
+  joints: JointConfig[];
   angles: number[];
   activeAnchor: AnchorId;
   locked: boolean;
@@ -252,6 +255,7 @@ const ANCHOR_META: { id: AnchorId; label: string; color: string }[] = [
 ];
 
 function SpatialGizmoLayer({
+  joints,
   angles,
   activeAnchor,
   locked,
@@ -323,7 +327,7 @@ function SpatialGizmoLayer({
           onObjectChange={() => {
             if (!isDraggingRef.current || !handleObj) return;
             const target = handleObj.position.clone();
-            const sol = solveIKForAnchor(anglesRef.current, activeAnchor, target);
+            const sol = solveIKForAnchor(anglesRef.current, activeAnchor, target, 28, joints);
             latestSolutionRef.current = sol;
             onSolve(sol, false);
           }}
@@ -334,6 +338,7 @@ function SpatialGizmoLayer({
 }
 
 export function Arm3DViewport({
+  joints = DEFAULT_JOINTS,
   angles,
   state,
   controlMode,
@@ -456,6 +461,7 @@ export function Arm3DViewport({
 
         {controlMode === 'spatial' && (
           <SpatialGizmoLayer
+            joints={joints}
             angles={angles}
             activeAnchor={activeAnchor}
             locked={locked}

@@ -82,5 +82,99 @@
       90.0,
       180.0
     ]
+  },
+  "joints": [
+    {
+      "id": 0,
+      "name": "Base",
+      "min_angle": 0.0,
+      "max_angle": 180.0,
+      "home_angle": 90.0,
+      "inverted": false
+    },
+    {
+      "id": 1,
+      "name": "Shoulder",
+      "min_angle": 0.0,
+      "max_angle": 180.0,
+      "home_angle": 130.0,
+      "inverted": true
+    },
+    {
+      "id": 2,
+      "name": "Elbow",
+      "min_angle": 0.0,
+      "max_angle": 180.0,
+      "home_angle": 180.0,
+      "inverted": true
+    },
+    {
+      "id": 3,
+      "name": "Wrist Pitch",
+      "min_angle": 0.0,
+      "max_angle": 180.0,
+      "home_angle": 0.0,
+      "inverted": true
+    },
+    {
+      "id": 4,
+      "name": "Wrist Roll",
+      "min_angle": 0.0,
+      "max_angle": 180.0,
+      "home_angle": 90.0,
+      "inverted": false
+    },
+    {
+      "id": 5,
+      "name": "Gripper",
+      "min_angle": 75.0,
+      "max_angle": 180.0,
+      "home_angle": 75.0,
+      "inverted": false
+    }
+  ],
+  "hsv_ranges": {
+    "red": [
+      [
+        [
+          2,
+          68,
+          30
+        ],
+        [
+          24,
+          197,
+          113
+        ]
+      ]
+    ],
+    "yellow": [
+      [
+        [
+          20,
+          110,
+          80
+        ],
+        [
+          36,
+          255,
+          255
+        ]
+      ]
+    ],
+    "blue": [
+      [
+        [
+          98,
+          110,
+          60
+        ],
+        [
+          132,
+          255,
+          255
+        ]
+      ]
+    ]
   }
 }

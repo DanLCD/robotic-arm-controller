@@ -26,10 +26,19 @@ except ImportError:  # pragma: no cover - allows running/testing off-Pi
     pigpio = None
 
 
-def angle_to_pulse_us(angle: float, cfg: ServoPinConfig) -> int:
+def angle_to_pulse_us(
+    angle: float,
+    cfg: ServoPinConfig,
+    min_angle: float | None = None,
+    max_angle: float | None = None,
+    inverted: bool | None = None,
+) -> int:
     """Convert logical joint angle (deg) to servo PWM pulse width (microseconds)."""
-    clamped = max(cfg.min_angle, min(cfg.max_angle, float(angle)))
-    physical_deg = (180.0 - clamped) if cfg.inverted else clamped
+    lo = cfg.min_angle if min_angle is None else min_angle
+    hi = cfg.max_angle if max_angle is None else max_angle
+    inv = cfg.inverted if inverted is None else inverted
+    clamped = max(lo, min(hi, float(angle)))
+    physical_deg = (180.0 - clamped) if inv else clamped
     ratio = max(0.0, min(1.0, physical_deg / 180.0))
     return int(round(cfg.min_pulse_us + ratio * (cfg.max_pulse_us - cfg.min_pulse_us)))
 
@@ -40,6 +49,9 @@ class PiServoController:
     def __init__(self) -> None:
         self._pi = None
         self.hardware_mode: str = "sim"
+        self._min_angles: list[float] = [c.min_angle for c in SERVO_CONFIGS]
+        self._max_angles: list[float] = [c.max_angle for c in SERVO_CONFIGS]
+        self._inverted: list[bool] = [c.inverted for c in SERVO_CONFIGS]
         self._angles: list[float] = [c.home_angle for c in SERVO_CONFIGS]
         self._targets: list[float] = [c.home_angle for c in SERVO_CONFIGS]
         self._speed_dps: float = DEFAULT_SPEED_DPS
@@ -89,9 +101,36 @@ class PiServoController:
     def _write_all_servos(self) -> None:
         if self._pi is None:
             return
-        for angle, cfg in zip(self._angles, SERVO_CONFIGS):
-            pulse = angle_to_pulse_us(angle, cfg)
+        for i, (angle, cfg) in enumerate(zip(self._angles, SERVO_CONFIGS)):
+            pulse = angle_to_pulse_us(
+                angle,
+                cfg,
+                min_angle=self._min_angles[i],
+                max_angle=self._max_angles[i],
+                inverted=self._inverted[i],
+            )
             self._pi.set_servo_pulsewidth(cfg.bcm_gpio, pulse)
+
+    def update_joint_configs(self, joints: list[dict]) -> None:
+        """Update per-joint min/max limits and inversion flags at runtime."""
+        if len(joints) != len(SERVO_CONFIGS):
+            raise ValueError(f"Expected {len(SERVO_CONFIGS)} joint configs, got {len(joints)}")
+        for i, j in enumerate(joints):
+            lo = max(0.0, min(180.0, float(j.get("min_angle", self._min_angles[i]))))
+            hi = max(lo, min(180.0, float(j.get("max_angle", self._max_angles[i]))))
+            self._min_angles[i] = lo
+            self._max_angles[i] = hi
+            if "inverted" in j:
+                self._inverted[i] = bool(j["inverted"])
+            self._angles[i] = max(lo, min(hi, self._angles[i]))
+            self._targets[i] = max(lo, min(hi, self._targets[i]))
+        self._write_all_servos()
+
+    def set_inversions(self, flags: list[bool]) -> None:
+        if len(flags) != len(SERVO_CONFIGS):
+            raise ValueError(f"Expected {len(SERVO_CONFIGS)} inversion flags")
+        self._inverted = [bool(f) for f in flags]
+        self._write_all_servos()
 
     def set_joints(self, angles: list[float], speed_dps: float) -> None:
         if self._state == "ESTOPPED":
@@ -100,8 +139,8 @@ class PiServoController:
             raise ValueError(f"Expected {len(SERVO_CONFIGS)} angles, got {len(angles)}")
 
         self._targets = [
-            round(max(c.min_angle, min(c.max_angle, float(a))), 2)
-            for a, c in zip(angles, SERVO_CONFIGS)
+            round(max(self._min_angles[i], min(self._max_angles[i], float(a))), 2)
+            for i, a in enumerate(angles)
         ]
         self._speed_dps = round(
             max(MIN_SPEED_DPS, min(MAX_SPEED_DPS, float(speed_dps))), 2

@@ -9,9 +9,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
-from app.automation.config_store import AutomationConfig, BottleColor
+from app.automation.config_store import AutomationConfig, BottleColor, GateTimingConfig
 from app.automation.engine import AutomationEngine
-from app.config import DEFAULT_JOINTS, JointConfig, settings
+from app.config import (
+    DEFAULT_JOINTS,
+    JointConfig,
+    apply_joint_configs,
+    factory_joints,
+    settings,
+)
 from app.drivers.base import ArmDriver, CameraStreamProvider
 from app.drivers.mock_driver import MockArmDriver
 from app.drivers.pi_bluetooth import PiBluetoothDriver
@@ -156,6 +162,7 @@ automation = AutomationEngine(
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    apply_joint_configs(automation.config.joints)
     await manager.start()
     try:
         yield
@@ -199,6 +206,66 @@ class BeltRequest(BaseModel):
 class GateRequest(BaseModel):
     color: BottleColor
     angle: float
+
+
+class SystemSettingsPayload(BaseModel):
+    joints: list[JointConfig]
+    gates: dict[BottleColor, GateTimingConfig]
+    belt_speed_hz: int
+
+
+@app.get("/api/settings")
+async def get_system_settings() -> dict[str, Any]:
+    return {
+        "joints": [j.model_dump() for j in DEFAULT_JOINTS],
+        "gates": {k: v.model_dump() for k, v in automation.config.gates.items()},
+        "belt_speed_hz": automation.config.belt_speed_hz,
+    }
+
+
+@app.put("/api/settings")
+async def update_system_settings(payload: SystemSettingsPayload) -> dict[str, Any]:
+    if not (100 <= payload.belt_speed_hz <= 3000):
+        raise HTTPException(status_code=400, detail="belt_speed_hz must be between 100 and 3000")
+    try:
+        apply_joint_configs(payload.joints)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    updated_cfg = automation.config.model_copy(
+        update={
+            "joints": [j.model_copy() for j in DEFAULT_JOINTS],
+            "gates": payload.gates,
+            "belt_speed_hz": payload.belt_speed_hz,
+        }
+    )
+    automation.update_config(updated_cfg)
+
+    try:
+        await manager.driver.sync_joint_config(DEFAULT_JOINTS)
+    except Exception as exc:
+        logger.warning("Could not sync joint settings to active driver: %s", exc)
+
+    return await get_system_settings()
+
+
+@app.post("/api/settings/reset")
+async def reset_system_settings() -> dict[str, Any]:
+    defaults = AutomationConfig(joints=factory_joints())
+    apply_joint_configs(defaults.joints)
+    updated_cfg = automation.config.model_copy(
+        update={
+            "joints": [j.model_copy() for j in DEFAULT_JOINTS],
+            "gates": defaults.gates,
+            "belt_speed_hz": defaults.belt_speed_hz,
+        }
+    )
+    automation.update_config(updated_cfg)
+    try:
+        await manager.driver.sync_joint_config(DEFAULT_JOINTS)
+    except Exception:
+        pass
+    return await get_system_settings()
 
 
 @app.get("/api/automation/state")

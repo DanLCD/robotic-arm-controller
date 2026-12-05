@@ -7,6 +7,7 @@ export interface JointConfig {
   min_angle: number;
   max_angle: number;
   home_angle: number;
+  inverted?: boolean;
 }
 
 export interface ArmTelemetry {
@@ -34,10 +35,10 @@ export interface SerialPortInfo {
 }
 
 export const DEFAULT_JOINTS: JointConfig[] = [
-  { id: 0, name: 'Base', min_angle: 0, max_angle: 180, home_angle: 90 },
-  { id: 1, name: 'Shoulder', min_angle: 0, max_angle: 180, home_angle: 130 },
-  { id: 2, name: 'Elbow', min_angle: 0, max_angle: 180, home_angle: 180 },
-  { id: 3, name: 'Wrist Pitch', min_angle: 0, max_angle: 180, home_angle: 0 },
-  { id: 4, name: 'Wrist Roll', min_angle: 0, max_angle: 180, home_angle: 90 },
-  { id: 5, name: 'Gripper', min_angle: 75, max_angle: 180, home_angle: 75 },
+  { id: 0, name: 'Base', min_angle: 0, max_angle: 180, home_angle: 90, inverted: false },
+  { id: 1, name: 'Shoulder', min_angle: 0, max_angle: 180, home_angle: 130, inverted: true },
+  { id: 2, name: 'Elbow', min_angle: 0, max_angle: 180, home_angle: 180, inverted: true },
+  { id: 3, name: 'Wrist Pitch', min_angle: 0, max_angle: 180, home_angle: 0, inverted: true },
+  { id: 4, name: 'Wrist Roll', min_angle: 0, max_angle: 180, home_angle: 90, inverted: false },
+  { id: 5, name: 'Gripper', min_angle: 75, max_angle: 180, home_angle: 75, inverted: false },
 ];

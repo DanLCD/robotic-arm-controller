@@ -3,11 +3,13 @@ import { Arm3DViewport, type ControlMode } from './components/Arm3DViewport';
 import { AutomationPanel } from './components/AutomationPanel';
 import { CameraPanel } from './components/CameraPanel';
 import { JointControls } from './components/JointControls';
+import { SettingsModal } from './components/SettingsModal';
 import { TopBar } from './components/TopBar';
 import { useArmSocket } from './hooks/useArmSocket';
 import type { IKSolution } from './kinematics/ikSolver';
-import { DEFAULT_JOINTS } from './types/arm';
+import { DEFAULT_JOINTS, type JointConfig } from './types/arm';
 
+const API_BASE = import.meta.env.VITE_API_BASE ?? '';
 const INITIAL_ANGLES = DEFAULT_JOINTS.map((j) => j.home_angle);
 const SPATIAL_SEND_THROTTLE_MS = 80; // ~12 Hz max while dragging
 
@@ -25,13 +27,35 @@ export function App() {
     switchDriver,
   } = useArmSocket();
 
+  const [joints, setJoints] = useState<JointConfig[]>(DEFAULT_JOINTS);
   const [targetAngles, setTargetAngles] = useState<number[]>(INITIAL_ANGLES);
   const [speedDps, setSpeedDps] = useState<number>(45);
   const [controlMode, setControlMode] = useState<ControlMode>('joint');
   const [sidebarTab, setSidebarTab] = useState<'joints' | 'automation'>('joints');
   const [liveSync, setLiveSync] = useState<boolean>(true);
   const [cameraOpen, setCameraOpen] = useState<boolean>(false);
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
   const lastSpatialSendRef = useRef<number>(0);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetch(`${API_BASE}/api/joints`);
+        if (res.ok && active) {
+          const data: JointConfig[] = await res.json();
+          if (data.length === 6) {
+            setJoints(data);
+          }
+        }
+      } catch {
+        // fallback to DEFAULT_JOINTS
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [connected]);
 
   const liveAngles = telemetry?.angles ?? INITIAL_ANGLES;
   const armState = telemetry?.state ?? 'DISCONNECTED';
@@ -57,7 +81,7 @@ export function App() {
   };
 
   const handleHome = () => {
-    setTargetAngles(INITIAL_ANGLES);
+    setTargetAngles(joints.map((j) => j.home_angle));
     sendHome();
   };
 
@@ -91,6 +115,7 @@ export function App() {
         cameraAvailable={telemetry?.camera_available ?? false}
         onControlModeChange={setControlMode}
         onToggleCamera={() => setCameraOpen((v) => !v)}
+        onOpenSettings={() => setSettingsOpen(true)}
         onRefreshPorts={refreshPorts}
         onSwitchDriver={switchDriver}
         onHome={handleHome}
@@ -103,6 +128,7 @@ export function App() {
         <section className="flex flex-1 min-h-0 flex-col gap-3">
           <div className="flex-1 min-h-0">
             <Arm3DViewport
+              joints={joints}
               angles={viewportAngles}
               state={armState}
               controlMode={controlMode}
@@ -165,6 +191,7 @@ export function App() {
           <div className="flex-1 min-h-0">
             {sidebarTab === 'joints' ? (
               <JointControls
+                joints={joints}
                 angles={targetAngles}
                 liveAngles={liveAngles}
                 speedDps={speedDps}
@@ -189,6 +216,23 @@ export function App() {
         available={telemetry?.camera_available ?? false}
         streamUrl={telemetry?.camera_available ? '/api/camera/stream' : null}
         onClose={() => setCameraOpen(false)}
+      />
+
+      {/* Hardware Settings Modal */}
+      <SettingsModal
+        open={settingsOpen}
+        liveAngles={liveAngles}
+        connected={connected}
+        onClose={() => setSettingsOpen(false)}
+        onSaved={(updatedJoints) => {
+          setJoints(updatedJoints);
+          setTargetAngles((prev) =>
+            prev.map((a, i) => {
+              const cfg = updatedJoints[i];
+              return cfg ? Math.max(cfg.min_angle, Math.min(cfg.max_angle, a)) : a;
+            })
+          );
+        }}
       />
     </div>
   );

@@ -176,6 +176,10 @@ class PiBluetoothDriver(ArmDriver):
         self._running = True
         self._state = "READY"
         self._reader_task = asyncio.create_task(self._read_loop())
+        try:
+            await self.sync_joint_config(DEFAULT_JOINTS)
+        except Exception:
+            logger.debug("Could not sync initial joint inversion over Bluetooth")
 
     async def _close_serial_handle(self) -> None:
         ser = self._serial
@@ -236,8 +240,14 @@ class PiBluetoothDriver(ArmDriver):
     async def home(self) -> None:
         if self._state == "ESTOPPED":
             raise RuntimeError("Arm is ESTOPPED; send reset before homing")
-        self._targets = [j.home_angle for j in DEFAULT_JOINTS]
-        await self._send_raw(b"<H>\n")
+        home_angles = [j.home_angle for j in DEFAULT_JOINTS]
+        await self.set_joints(home_angles, settings.default_speed_dps)
+
+    async def sync_joint_config(self, joints: list) -> None:
+        if self._serial is None or not self._serial.is_open or self._state == "DISCONNECTED":
+            return
+        flags = ",".join("1" if j.inverted else "0" for j in joints)
+        await self._send_raw(f"<I:{flags}>\n".encode("ascii"))
 
     async def estop(self) -> None:
         self._state = "ESTOPPED"

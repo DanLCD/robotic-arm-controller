@@ -270,6 +270,11 @@ class PiBluetoothServer:
                 color, angle_str = frame[2:].split(",", 1)
                 self._conveyor.set_gate(color.strip(), float(angle_str))
                 send_line("<OK:G>")
+            elif frame.startswith("I:"):
+                # <I:0,1,1,1,0,0> per-joint inversion flags
+                flags = [p.strip() == "1" for p in frame[2:].split(",")]
+                self._controller.set_inversions(flags)
+                send_line("<OK:I>")
             elif frame == "P":
                 send_line("<PONG>")
             elif frame == "C:1":

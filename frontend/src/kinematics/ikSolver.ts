@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { DEFAULT_JOINTS } from '../types/arm.ts';
+import { DEFAULT_JOINTS, type JointConfig } from '../types/arm.ts';
 import { computeForwardKinematics, DEG2RAD, RAD2DEG } from './armModel.ts';
 
 export type AnchorId = 'elbow' | 'wrist' | 'tip';
@@ -16,8 +16,8 @@ const ANCHOR_ACTIVE_JOINTS: Record<AnchorId, number[]> = {
   tip: [3, 2, 1],
 };
 
-function clampJoint(index: number, deg: number): number {
-  const cfg = DEFAULT_JOINTS[index];
+function clampJoint(index: number, deg: number, joints: JointConfig[]): number {
+  const cfg = joints[index] ?? DEFAULT_JOINTS[index];
   return Math.max(cfg.min_angle, Math.min(cfg.max_angle, deg));
 }
 
@@ -33,29 +33,32 @@ function normalizeDeg(deg: number): number {
  * vertical XY working plane with the target's (x, z) coordinates while
  * staying closest to the current J0 angle to avoid sudden 180° flips.
  */
-function solveBaseYaw(currentJ0: number, target: THREE.Vector3): number {
+function solveBaseYaw(
+  currentJ0: number,
+  target: THREE.Vector3,
+  joints: JointConfig[]
+): number {
   const horizDist = Math.hypot(target.x, target.z);
   if (horizDist < 0.08) {
-    return currentJ0;
+    return clampJoint(0, currentJ0, joints);
   }
 
-  // Two opposite planes both contain (target.x, target.z):
-  // +localX points to (cos(j0), -sin(j0)) -> j0 = atan2(-z, x)
-  // -localX points to (-cos(j0), sin(j0)) -> j0 = atan2(z, -x)
+  const minJ0 = joints[0]?.min_angle ?? 0;
+  const maxJ0 = joints[0]?.max_angle ?? 180;
+
   const candA = 90 + normalizeDeg(Math.atan2(-target.z, target.x) * RAD2DEG);
   const candB = 90 + normalizeDeg(Math.atan2(target.z, -target.x) * RAD2DEG);
 
   const valid: number[] = [];
   for (const c of [candA, candB]) {
-    if (c >= 0 && c <= 180) {
+    if (c >= minJ0 && c <= maxJ0) {
       valid.push(c);
     }
   }
 
   if (valid.length === 0) {
-    // Clamp whichever candidate is closer to [0, 180]
-    const clampedA = clampJoint(0, candA);
-    const clampedB = clampJoint(0, candB);
+    const clampedA = clampJoint(0, candA, joints);
+    const clampedB = clampJoint(0, candB, joints);
     return Math.abs(clampedA - currentJ0) <= Math.abs(clampedB - currentJ0)
       ? clampedA
       : clampedB;
@@ -74,7 +77,8 @@ export function solveIKForAnchor(
   currentAngles: number[],
   anchor: AnchorId,
   target: THREE.Vector3,
-  iterations = 28
+  iterations = 28,
+  joints: JointConfig[] = DEFAULT_JOINTS
 ): IKSolution {
   const angles = [...currentAngles];
 
@@ -83,7 +87,7 @@ export function solveIKForAnchor(
   safeTarget.y = Math.max(0.15, safeTarget.y);
 
   // 1. Align base yaw (J0) to the target's vertical plane
-  angles[0] = solveBaseYaw(angles[0] ?? 90, safeTarget);
+  angles[0] = solveBaseYaw(angles[0] ?? 90, safeTarget, joints);
 
   const j0Rad = (angles[0] - 90) * DEG2RAD;
   // World-space +Z pitch axis of the arm after J0 yaw rotation
@@ -130,7 +134,7 @@ export function solveIKForAnchor(
       const jointSign = jointIdx === 2 ? -1 : 1;
       const deltaDeg = signedAngleRad * RAD2DEG * jointSign * 0.65;
 
-      angles[jointIdx] = clampJoint(jointIdx, angles[jointIdx] + deltaDeg);
+      angles[jointIdx] = clampJoint(jointIdx, angles[jointIdx] + deltaDeg, joints);
     }
   }
 

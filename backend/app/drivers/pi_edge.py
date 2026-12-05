@@ -119,6 +119,10 @@ class PiEdgeDriver(ArmDriver):
 
         self._state = "READY"
         self._reader_task = asyncio.create_task(self._read_loop())
+        try:
+            await self.sync_joint_config(DEFAULT_JOINTS)
+        except Exception:
+            logger.debug("Could not sync initial joint config to Pi")
 
     async def disconnect(self) -> None:
         task = self._reader_task
@@ -166,8 +170,15 @@ class PiEdgeDriver(ArmDriver):
     async def home(self) -> None:
         if self._state == "ESTOPPED":
             raise RuntimeError("Arm is ESTOPPED; send reset before homing")
-        self._targets = [j.home_angle for j in DEFAULT_JOINTS]
-        await self._send_json({"type": "home"})
+        home_angles = [j.home_angle for j in DEFAULT_JOINTS]
+        await self.set_joints(home_angles, settings.default_speed_dps)
+
+    async def sync_joint_config(self, joints: list) -> None:
+        if self._ws is None or self._state == "DISCONNECTED":
+            return
+        await self._send_json(
+            {"type": "set_joint_config", "joints": [j.model_dump() for j in joints]}
+        )
 
     async def estop(self) -> None:
         self._state = "ESTOPPED"

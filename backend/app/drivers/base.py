@@ -63,6 +63,10 @@ class ArmDriver(ABC):
         """Optional sorting diverter servo control (supported by Pi & Mock drivers)."""
         raise NotImplementedError(f"Driver '{self.driver_type}' does not support sorting gates")
 
+    async def sync_joint_config(self, joints: list[JointConfig]) -> None:
+        """Optional hook to push updated joint limits & inversion flags to edge hardware."""
+        return None
+
 
 class CameraStreamProvider(ABC):
     """Abstract interface for future Raspberry Pi camera video streaming."""

@@ -5,6 +5,7 @@ import {
   OctagonAlert,
   RefreshCw,
   RotateCcw,
+  Settings,
   SlidersHorizontal,
   Video,
 } from 'lucide-react';
@@ -22,6 +23,7 @@ interface TopBarProps {
   cameraAvailable: boolean;
   onControlModeChange: (mode: ControlMode) => void;
   onToggleCamera: () => void;
+  onOpenSettings: () => void;
   onRefreshPorts: () => void;
   onSwitchDriver: (driver: DriverType, port?: string, piUrl?: string) => void;
   onHome: () => void;
@@ -64,6 +66,7 @@ export function TopBar({
   cameraAvailable,
   onControlModeChange,
   onToggleCamera,
+  onOpenSettings,
   onRefreshPorts,
   onSwitchDriver,
   onHome,
@@ -178,6 +181,16 @@ export function TopBar({
             className="h-1.5 w-1.5 rounded-full"
             style={{ backgroundColor: cameraAvailable ? '#4cc38a' : '#85858b' }}
           />
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          title="Hardware settings"
+          aria-label="Open hardware settings"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] text-[#a1a1a6] transition-colors duration-150 hover:border-[rgba(237,237,237,0.16)] hover:text-[#ededed]"
+        >
+          <Settings size={16} strokeWidth={1.5} />
         </button>
       </div>
 

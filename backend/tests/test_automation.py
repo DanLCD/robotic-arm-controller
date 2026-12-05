@@ -133,3 +133,56 @@ def test_sample_hsv_calibration_detects_sampled_color() -> None:
     res = detector.detect_bgr(red_frame)
     assert res.color == "red"
     assert res.confirmed_event == "red"
+
+
+def test_settings_api_updates_limits_home_inversion_gates_and_belt() -> None:
+    from fastapi.testclient import TestClient
+    from app.drivers.base import clamp_angles
+    from app.main import app
+
+    with TestClient(app) as client:
+        orig = client.get("/api/settings").json()
+        assert len(orig["joints"]) == 6
+        assert orig["belt_speed_hz"] >= 100
+
+        modified = {
+            "joints": [dict(j) for j in orig["joints"]],
+            "gates": {k: dict(v) for k, v in orig["gates"].items()},
+            "belt_speed_hz": 1250,
+        }
+        modified["joints"][1]["min_angle"] = 20.0
+        modified["joints"][1]["max_angle"] = 160.0
+        modified["joints"][1]["home_angle"] = 100.0
+        modified["joints"][1]["inverted"] = False
+        modified["gates"]["red"]["open_angle"] = 85.0
+        modified["gates"]["red"]["closed_angle"] = 5.0
+
+        put_res = client.put("/api/settings", json=modified)
+        assert put_res.status_code == 200
+        saved = put_res.json()
+        assert saved["belt_speed_hz"] == 1250
+        assert saved["joints"][1]["min_angle"] == 20.0
+        assert saved["joints"][1]["inverted"] is False
+        assert saved["gates"]["red"]["open_angle"] == 85.0
+
+        # Verify live clamp_angles enforces updated J1 limits
+        clamped = clamp_angles([90, 5, 90, 90, 90, 90])
+        assert clamped[1] == 20.0
+
+        # Invalid min > max should be rejected (422 from Pydantic model_validator)
+        bad = {
+            "joints": [dict(j) for j in saved["joints"]],
+            "gates": saved["gates"],
+            "belt_speed_hz": 800,
+        }
+        bad["joints"][0]["min_angle"] = 150.0
+        bad["joints"][0]["max_angle"] = 30.0
+        assert client.put("/api/settings", json=bad).status_code == 422
+
+        # Reset restores factory defaults cleanly
+        reset_res = client.post("/api/settings/reset")
+        assert reset_res.status_code == 200
+        reset_data = reset_res.json()
+        assert reset_data["joints"][1]["min_angle"] == 0.0
+        assert reset_data["joints"][1]["inverted"] is True
+        assert reset_data["belt_speed_hz"] == 800
