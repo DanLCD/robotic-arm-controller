@@ -97,6 +97,10 @@ class ArmManager:
             await old_driver.disconnect()
             self.driver = new_driver
             await new_driver.connect()
+            try:
+                await new_driver.sync_gate_config(automation.config.gates)
+            except Exception:
+                pass
 
     async def handle_command(self, raw_data: str) -> StatusMessage | None:
         try:
@@ -243,8 +247,9 @@ async def update_system_settings(payload: SystemSettingsPayload) -> dict[str, An
 
     try:
         await manager.driver.sync_joint_config(DEFAULT_JOINTS)
+        await manager.driver.sync_gate_config(updated_cfg.gates)
     except Exception as exc:
-        logger.warning("Could not sync joint settings to active driver: %s", exc)
+        logger.warning("Could not sync settings to active driver: %s", exc)
 
     if not automation.running:
         for color in ("red", "blue", "yellow"):
@@ -270,6 +275,7 @@ async def reset_system_settings() -> dict[str, Any]:
     automation.update_config(updated_cfg)
     try:
         await manager.driver.sync_joint_config(DEFAULT_JOINTS)
+        await manager.driver.sync_gate_config(defaults.gates)
     except Exception:
         pass
     return await get_system_settings()

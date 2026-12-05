@@ -4,3 +4,4 @@ __pycache__/
 .pytest_cache/
 node_modules/
 dist/
+drivers/raspberry_pi/pi_gate_defaults.json

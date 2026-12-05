@@ -276,6 +276,16 @@ class PiBluetoothServer:
                 direction = int(parts[2]) if len(parts) > 2 else 1
                 self._conveyor.set_belt(running=running, speed_hz=spd, direction=direction)
                 send_line("<OK:B>")
+            elif frame.startswith("GC:") and self._conveyor is not None:
+                # <GC:red_closed,blue_closed,yellow_closed> persist Pi boot closed gate angles
+                parts = [float(p) for p in frame[3:].split(",")]
+                if len(parts) == 3:
+                    self._conveyor.update_gate_defaults(
+                        {"red": parts[0], "blue": parts[1], "yellow": parts[2]}
+                    )
+                    send_line("<OK:GC>")
+                else:
+                    send_line("<ERR:BAD_GC_COUNT>")
             elif frame.startswith("G:") and self._conveyor is not None:
                 # <G:red|blue|yellow,angle>
                 color, angle_str = frame[2:].split(",", 1)

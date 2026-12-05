@@ -266,6 +266,16 @@ class PiBluetoothDriver(ArmDriver):
         flags = ",".join("1" if j.inverted else "0" for j in joints)
         await self._send_raw(f"<I:{flags}>\n".encode("ascii"))
 
+    async def sync_gate_config(self, gates: dict[str, Any]) -> None:
+        if self._serial is None or not self._serial.is_open or self._state == "DISCONNECTED":
+            return
+        vals = []
+        for color in ("red", "blue", "yellow"):
+            g = gates.get(color)
+            angle = g.closed_angle if hasattr(g, "closed_angle") else (g["closed_angle"] if isinstance(g, dict) else 0.0)
+            vals.append(f"{float(angle):.1f}")
+        await self._send_raw(f"<GC:{','.join(vals)}>\n".encode("ascii"))
+
     async def estop(self) -> None:
         self._state = "ESTOPPED"
         self._targets = list(self._angles)

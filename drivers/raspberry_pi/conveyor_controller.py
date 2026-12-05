@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
+from pathlib import Path
 from typing import Any
 
 from config import (
@@ -19,6 +21,8 @@ from config import (
 
 logger = logging.getLogger(__name__)
 
+GATE_DEFAULTS_PATH = Path(__file__).resolve().parent / "pi_gate_defaults.json"
+
 try:
     import pigpio  # type: ignore[import-not-found]
 except ImportError:  # pragma: no cover
@@ -33,17 +37,54 @@ def gate_angle_to_pulse_us(angle: float, cfg: SortingServoConfig) -> int:
 class PiConveyorController:
     """Drives TB6600 stepper via pigpio DMA PWM + 3 sorting diverter servos."""
 
-    def __init__(self) -> None:
+    def __init__(self, defaults_path: Path = GATE_DEFAULTS_PATH) -> None:
         self._pi = None
+        self._defaults_path = defaults_path
         self.hardware_mode: str = "sim"
         self.belt_running: bool = False
         self.belt_speed_hz: int = TB6600_DEFAULT_HZ
         self.belt_direction: int = 1  # 1 = forward, -1 = reverse
-        self.gates: dict[str, float] = {
+        self._closed_angles: dict[str, float] = {
             color: cfg.closed_angle for color, cfg in SORTING_SERVOS.items()
         }
+        self._load_gate_defaults()
+        self.gates: dict[str, float] = dict(self._closed_angles)
+
+    def _load_gate_defaults(self) -> None:
+        if not self._defaults_path.exists():
+            return
+        try:
+            data = json.loads(self._defaults_path.read_text(encoding="utf-8"))
+            for color in SORTING_SERVOS:
+                if color in data:
+                    val = data[color]
+                    angle = val["closed_angle"] if isinstance(val, dict) else val
+                    self._closed_angles[color] = round(max(0.0, min(180.0, float(angle))), 1)
+            logger.info("Loaded persisted Pi gate closed angles: %s", self._closed_angles)
+        except Exception as exc:
+            logger.warning("Could not load %s (%s); using factory gate defaults.", self._defaults_path, exc)
+
+    def _save_gate_defaults(self) -> None:
+        try:
+            self._defaults_path.write_text(
+                json.dumps(self._closed_angles, indent=2),
+                encoding="utf-8",
+            )
+        except Exception as exc:
+            logger.warning("Could not persist gate defaults to %s: %s", self._defaults_path, exc)
+
+    def update_gate_defaults(self, closed_angles: dict[str, float]) -> None:
+        """Persist custom closed_angle per gate so the Pi boots straight to the right angles."""
+        for color, raw_val in closed_angles.items():
+            key = color.lower()
+            if key in SORTING_SERVOS:
+                angle = raw_val["closed_angle"] if isinstance(raw_val, dict) else raw_val
+                self._closed_angles[key] = round(max(0.0, min(180.0, float(angle))), 1)
+        self._save_gate_defaults()
+        logger.info("Updated Pi boot gate closed angles: %s", self._closed_angles)
 
     def start(self) -> None:
+        self.gates = dict(self._closed_angles)
         if pigpio is not None:
             pi = pigpio.pi()
             if pi.connected:
@@ -55,9 +96,9 @@ class PiConveyorController:
                 self._apply_belt_hw()
                 for color, angle in self.gates.items():
                     self._apply_gate_hw(color, angle)
-                logger.info("PiConveyorController connected to pigpiod.")
+                logger.info("PiConveyorController connected to pigpiod (gates=%s).", self.gates)
                 return
-        logger.info("PiConveyorController running in simulation mode.")
+        logger.info("PiConveyorController running in simulation mode (gates=%s).", self.gates)
 
     def stop(self) -> None:
         self.estop()
@@ -88,9 +129,9 @@ class PiConveyorController:
     def estop(self) -> None:
         self.belt_running = False
         self._apply_belt_hw()
-        for color, cfg in SORTING_SERVOS.items():
-            self.gates[color] = cfg.closed_angle
-            self._apply_gate_hw(color, cfg.closed_angle)
+        for color, closed_angle in self._closed_angles.items():
+            self.gates[color] = closed_angle
+            self._apply_gate_hw(color, closed_angle)
 
     def get_state(self) -> dict[str, Any]:
         return {
@@ -98,6 +139,7 @@ class PiConveyorController:
             "belt_speed_hz": self.belt_speed_hz,
             "belt_direction": self.belt_direction,
             "gates": dict(self.gates),
+            "closed_angles": dict(self._closed_angles),
         }
 
     def _apply_belt_hw(self) -> None:

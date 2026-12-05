@@ -180,6 +180,15 @@ class PiEdgeDriver(ArmDriver):
             {"type": "set_joint_config", "joints": [j.model_dump() for j in joints]}
         )
 
+    async def sync_gate_config(self, gates: dict[str, Any]) -> None:
+        if self._ws is None or self._state == "DISCONNECTED":
+            return
+        serialized = {
+            k: (v.model_dump() if hasattr(v, "model_dump") else v)
+            for k, v in gates.items()
+        }
+        await self._send_json({"type": "set_gate_config", "gates": serialized})
+
     async def estop(self) -> None:
         self._state = "ESTOPPED"
         self._targets = list(self._angles)

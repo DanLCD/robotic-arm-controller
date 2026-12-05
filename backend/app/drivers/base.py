@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
+from typing import Any
 from app.config import DEFAULT_JOINTS, JointConfig, settings
 from app.models import ArmTelemetry, DriverType
 
@@ -65,6 +66,10 @@ class ArmDriver(ABC):
 
     async def sync_joint_config(self, joints: list[JointConfig]) -> None:
         """Optional hook to push updated joint limits & inversion flags to edge hardware."""
+        return None
+
+    async def sync_gate_config(self, gates: dict[str, Any]) -> None:
+        """Optional hook to persist gate closed_angle defaults on edge hardware."""
         return None
 
 

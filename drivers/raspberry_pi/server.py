@@ -139,6 +139,8 @@ async def arm_ws(websocket: WebSocket) -> None:
                     )
                 elif cmd == "set_gate":
                     conveyor.set_gate(str(msg["color"]), float(msg["angle"]))
+                elif cmd == "set_gate_config":
+                    conveyor.update_gate_defaults(msg["gates"])
                 elif cmd == "set_joint_config":
                     controller.update_joint_configs(msg["joints"])
                 else:
