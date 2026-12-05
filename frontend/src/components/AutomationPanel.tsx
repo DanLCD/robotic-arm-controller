@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Play, RotateCcw, Square } from 'lucide-react';
+import { Pipette, Play, RotateCcw, Square } from 'lucide-react';
 import type {
   ArmPickPoses,
   AutomationConfig,
@@ -30,6 +30,7 @@ interface AutomationPanelProps {
   locked: boolean;
   settingsVersion?: number;
   onModeChange?: (mode: AutomationMode) => void;
+  onOpenColorCalibration?: () => void;
 }
 
 export function AutomationPanel({
@@ -37,6 +38,7 @@ export function AutomationPanel({
   locked,
   settingsVersion = 0,
   onModeChange,
+  onOpenColorCalibration,
 }: AutomationPanelProps) {
   const [state, setState] = useState<AutomationState | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -408,85 +410,16 @@ export function AutomationPanel({
         </div>
       )}
 
-      {/* Color & ROI Calibration */}
-      <div className="rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] p-3 space-y-2">
-        <div className="flex items-center justify-between text-xs">
-          <span className="text-[#a1a1a6]">Color calibration</span>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void callApi('/api/automation/reset-colors', { method: 'POST' })}
-            className="text-xs text-[#85858b] hover:text-[#ededed] disabled:opacity-40"
-          >
-            Defaults
-          </button>
-        </div>
-        <p className="text-xs text-[#85858b]">
-          Center bottle in ROI box, then sample
-        </p>
-        <div className="grid grid-cols-3 gap-1.5">
-          {COLORS.map((c) => (
-            <button
-              key={c.key}
-              type="button"
-              disabled={!connected || busy}
-              onClick={() =>
-                void callApi(`/api/automation/calibrate-color/${c.key}`, { method: 'POST' })
-              }
-              className="inline-flex h-7 items-center justify-center gap-1.5 rounded-md border border-[rgba(237,237,237,0.12)] bg-[#19191b] text-xs font-medium text-[#ededed] transition-colors duration-150 hover:bg-[#232325] disabled:opacity-40"
-            >
-              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: c.dot }} />
-              {c.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex items-center justify-between gap-2 border-t border-[rgba(237,237,237,0.06)] pt-2 text-xs">
-          <label className="flex items-center gap-1.5 text-[#85858b]">
-            ROI
-            <input
-              type="number"
-              min={20}
-              max={95}
-              step={5}
-              value={Math.round(((cfg.roi[2] ?? 0.75) - (cfg.roi[0] ?? 0.25)) * 100)}
-              onChange={(e) => {
-                const pct = Math.max(20, Math.min(95, Number(e.target.value) || 50)) / 100;
-                const margin = (1 - pct) / 2;
-                saveConfig({
-                  ...cfg,
-                  roi: [
-                    Number(margin.toFixed(2)),
-                    Number(margin.toFixed(2)),
-                    Number((1 - margin).toFixed(2)),
-                    Number((1 - margin).toFixed(2)),
-                  ],
-                });
-              }}
-              className="h-7 w-14 rounded border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-1.5 text-right font-mono tabular-nums text-[#ededed]"
-            />
-            %
-          </label>
-          <label className="flex items-center gap-1.5 text-[#85858b]">
-            Min area
-            <input
-              type="number"
-              min={1}
-              max={40}
-              step={0.5}
-              value={cfg.min_area_pct}
-              onChange={(e) => {
-                const val = parseFloat(e.target.value);
-                if (!Number.isNaN(val)) {
-                  saveConfig({ ...cfg, min_area_pct: Math.max(0.5, Math.min(50, val)) });
-                }
-              }}
-              className="h-7 w-14 rounded border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-1.5 text-right font-mono tabular-nums text-[#ededed]"
-            />
-            %
-          </label>
-        </div>
-      </div>
+      {/* Dedicated Color Calibration Modal Trigger */}
+      <button
+        type="button"
+        disabled={!connected}
+        onClick={() => onOpenColorCalibration?.()}
+        className="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-lg border border-[rgba(237,237,237,0.12)] bg-[#141415] px-3 text-xs font-medium text-[#ededed] transition-colors duration-150 hover:border-[rgba(237,237,237,0.2)] hover:bg-[#232325] disabled:opacity-40"
+      >
+        <Pipette size={15} strokeWidth={1.5} className="text-[#e5a93c]" />
+        Color calibration
+      </button>
 
       {error && (
         <div className="rounded-lg border border-[#e5484d]/30 bg-[#e5484d]/10 px-3 py-2 text-xs text-[#e5484d]">

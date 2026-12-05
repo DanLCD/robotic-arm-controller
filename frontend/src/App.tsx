@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Arm3DViewport, type ControlMode } from './components/Arm3DViewport';
 import { AutomationPanel } from './components/AutomationPanel';
 import { CameraPanel, EmbeddedCameraView } from './components/CameraPanel';
+import { ColorCalibrationModal } from './components/ColorCalibrationModal';
 import { JointControls } from './components/JointControls';
 import { SettingsModal } from './components/SettingsModal';
 import { TopBar } from './components/TopBar';
@@ -37,6 +38,7 @@ export function App() {
   const [liveSync, setLiveSync] = useState<boolean>(true);
   const [cameraOpen, setCameraOpen] = useState<boolean>(false);
   const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [colorModalOpen, setColorModalOpen] = useState<boolean>(false);
   const [settingsVersion, setSettingsVersion] = useState<number>(0);
   const lastSpatialSendRef = useRef<number>(0);
 
@@ -161,16 +163,16 @@ export function App() {
                 </div>
                 <div className="min-h-0 w-full lg:w-[60%]">
                   <EmbeddedCameraView
-                    available={telemetry?.camera_available ?? false}
-                    streamUrl={telemetry?.camera_available ? '/api/camera/stream' : null}
+                    available={!colorModalOpen && (telemetry?.camera_available ?? false)}
+                    streamUrl={!colorModalOpen && telemetry?.camera_available ? '/api/camera/stream' : null}
                   />
                 </div>
               </>
             ) : (
               <div className="flex-1 min-h-0">
                 <EmbeddedCameraView
-                  available={telemetry?.camera_available ?? false}
-                  streamUrl={telemetry?.camera_available ? '/api/camera/stream' : null}
+                  available={!colorModalOpen && (telemetry?.camera_available ?? false)}
+                  streamUrl={!colorModalOpen && telemetry?.camera_available ? '/api/camera/stream' : null}
                 />
               </div>
             )}
@@ -244,6 +246,7 @@ export function App() {
                   locked={locked}
                   settingsVersion={settingsVersion}
                   onModeChange={setAutomationMode}
+                  onOpenColorCalibration={() => setColorModalOpen(true)}
                 />
               </div>
             )}
@@ -251,12 +254,21 @@ export function App() {
         </aside>
       </main>
 
-      {/* Floating Camera Window (only when not already embedded in Automation tab) */}
+      {/* Floating Camera Window (only when not already embedded or in calibration modal) */}
       <CameraPanel
-        open={cameraOpen && sidebarTab === 'joints'}
+        open={cameraOpen && sidebarTab === 'joints' && !colorModalOpen}
         available={telemetry?.camera_available ?? false}
         streamUrl={telemetry?.camera_available ? '/api/camera/stream' : null}
         onClose={() => setCameraOpen(false)}
+      />
+
+      {/* Dedicated Color Calibration Modal */}
+      <ColorCalibrationModal
+        open={colorModalOpen}
+        cameraAvailable={telemetry?.camera_available ?? false}
+        connected={connected}
+        onClose={() => setColorModalOpen(false)}
+        onSaved={() => setSettingsVersion((v) => v + 1)}
       />
 
       {/* Hardware Settings Modal */}

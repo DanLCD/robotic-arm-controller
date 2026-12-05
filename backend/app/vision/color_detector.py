@@ -221,6 +221,7 @@ class BottleColorDetector:
         self,
         jpeg_bytes: bytes,
         status_text: str = "",
+        mask_color: BottleColor | None = None,
     ) -> tuple[bytes, DetectionResult]:
         arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
         frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
@@ -231,6 +232,27 @@ class BottleColorDetector:
         h, w = frame.shape[:2]
         x1, y1 = int(self.roi[0] * w), int(self.roi[1] * h)
         x2, y2 = int(self.roi[2] * w), int(self.roi[3] * h)
+
+        # Optional high-contrast HSV mask preview inside ROI for visual calibration
+        if mask_color is not None and mask_color in self.hsv_ranges and x2 > x1 and y2 > y1:
+            roi_img = frame[y1:y2, x1:x2]
+            blurred = cv2.GaussianBlur(roi_img, (5, 5), 0)
+            hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
+            kernel = np.ones((5, 5), np.uint8)
+            mask = np.zeros(hsv.shape[:2], dtype=np.uint8)
+            for low, high in self.hsv_ranges[mask_color]:
+                mask = cv2.bitwise_or(
+                    mask,
+                    cv2.inRange(hsv, np.array(low, dtype=np.uint8), np.array(high, dtype=np.uint8)),
+                )
+            mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+            mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+
+            darkened = (roi_img.astype(np.float32) * 0.22).astype(np.uint8)
+            highlight = np.full_like(roi_img, BGR_DRAW_COLORS[mask_color], dtype=np.uint8)
+            blended_match = cv2.addWeighted(roi_img, 0.45, highlight, 0.55, 0)
+            composited = np.where(mask[:, :, None] > 0, blended_match, darkened)
+            frame[y1:y2, x1:x2] = composited
 
         # Draw outer ROI box + subtle inner sample patch guide
         cv2.rectangle(frame, (x1, y1), (x2, y2), (166, 161, 161), 1)
@@ -260,7 +282,7 @@ class BottleColorDetector:
             )
 
         if status_text:
-            cv2.rectangle(frame, (8, 8), (min(w - 8, 290), 34), (20, 20, 21), -1)
+            cv2.rectangle(frame, (8, 8), (min(w - 8, 310), 34), (20, 20, 21), -1)
             cv2.putText(
                 frame,
                 status_text,

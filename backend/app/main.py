@@ -376,6 +376,7 @@ async def get_camera_status() -> dict[str, Any]:
 async def get_camera_stream(
     request: Request,
     annotated: bool = Query(default=False),
+    mask_color: BottleColor | None = Query(default=None),
 ) -> StreamingResponse:
     cam = _get_active_camera()
     if cam is None or not cam.is_available():
@@ -388,7 +389,7 @@ async def get_camera_stream(
             async for chunk in stream:
                 if await request.is_disconnected():
                     break
-                if not annotated:
+                if not annotated and mask_color is None:
                     yield chunk
                     continue
 
@@ -404,8 +405,16 @@ async def get_camera_stream(
                         break
                     jpeg_bytes = buf[soi : eoi + 2]
                     buf = buf[eoi + 2 :]
-                    status_label = f"{automation.config.mode} | {automation.phase}"
-                    out_jpeg, _ = automation.detector.annotate_jpeg(jpeg_bytes, status_text=status_label)
+                    status_label = (
+                        f"Mask: {mask_color}"
+                        if mask_color
+                        else f"{automation.config.mode} | {automation.phase}"
+                    )
+                    out_jpeg, _ = automation.detector.annotate_jpeg(
+                        jpeg_bytes,
+                        status_text=status_label,
+                        mask_color=mask_color,
+                    )
                     yield (
                         b"--frame\r\n"
                         b"Content-Type: image/jpeg\r\n"

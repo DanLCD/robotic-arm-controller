@@ -134,6 +134,12 @@ def test_sample_hsv_calibration_detects_sampled_color() -> None:
     assert res.color == "red"
     assert res.confirmed_event == "red"
 
+    ok, enc = cv2.imencode(".jpg", red_frame)
+    assert ok
+    masked_jpeg, masked_res = detector.annotate_jpeg(enc.tobytes(), status_text="Mask: red", mask_color="red")
+    assert masked_jpeg.startswith(b"\xff\xd8")
+    assert masked_res.color == "red"
+
 
 def test_settings_api_updates_limits_home_inversion_gates_and_belt() -> None:
     from fastapi.testclient import TestClient
