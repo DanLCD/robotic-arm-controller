@@ -35,7 +35,7 @@ MIN_SPEED_DPS = 5.0
 MAX_SPEED_DPS = 180.0
 
 SERVO_UPDATE_HZ = 50.0   # 50 Hz smooth interpolation loop
-TELEMETRY_HZ = 20.0      # 20 Hz telemetry stream to PC brain
+TELEMETRY_HZ = 5.0      # 5 Hz telemetry stream to PC brain
 
 CAMERA_WIDTH = 640
 CAMERA_HEIGHT = 480
