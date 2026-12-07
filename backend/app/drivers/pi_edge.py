@@ -83,13 +83,14 @@ class PiEdgeDriver(ArmDriver):
 
     driver_type: DriverType = "pi_edge"
 
-    def __init__(self, pi_url: str | None = None) -> None:
+    def __init__(self, pi_url: str | None = None, *, arm_pwm_enabled: bool = True) -> None:
         raw = pi_url or settings.pi_edge_url
         if not raw:
             raise ValueError(
                 "Raspberry Pi URL is required (e.g. 192.168.1.50:8001)"
             )
         self._http_base, self._ws_url = normalize_pi_urls(raw)
+        self._arm_pwm_enabled = arm_pwm_enabled
         self.camera = PiCameraStreamProvider(self._http_base)
 
         home = [j.home_angle for j in DEFAULT_JOINTS]
@@ -120,9 +121,11 @@ class PiEdgeDriver(ArmDriver):
         self._state = "READY"
         self._reader_task = asyncio.create_task(self._read_loop())
         try:
-            await self.sync_joint_config(DEFAULT_JOINTS)
+            await self.set_arm_pwm_enabled(self._arm_pwm_enabled)
+            if self._arm_pwm_enabled:
+                await self.sync_joint_config(DEFAULT_JOINTS)
         except Exception:
-            logger.debug("Could not sync initial joint config to Pi")
+            logger.debug("Could not sync initial arm PWM/joint config to Pi")
 
     async def disconnect(self) -> None:
         task = self._reader_task
@@ -172,6 +175,12 @@ class PiEdgeDriver(ArmDriver):
             raise RuntimeError("Arm is ESTOPPED; send reset before homing")
         home_angles = [j.home_angle for j in DEFAULT_JOINTS]
         await self.set_joints(home_angles, settings.default_speed_dps)
+
+    async def set_arm_pwm_enabled(self, enabled: bool) -> None:
+        self._arm_pwm_enabled = bool(enabled)
+        if self._ws is None or self._state == "DISCONNECTED":
+            return
+        await self._send_json({"type": "set_arm_pwm", "enabled": self._arm_pwm_enabled})
 
     async def sync_joint_config(self, joints: list) -> None:
         if self._ws is None or self._state == "DISCONNECTED":

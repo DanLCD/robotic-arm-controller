@@ -46,9 +46,11 @@ def angle_to_pulse_us(
 class PiServoController:
     """Drives 6 heavy-duty servos via pigpio DMA PWM with smooth speed ramping."""
 
-    def __init__(self) -> None:
+    def __init__(self, enabled: bool = True) -> None:
         self._pi = None
-        self.hardware_mode: str = "sim"
+        self._boot_enabled: bool = enabled
+        self._pwm_enabled: bool = enabled
+        self.hardware_mode: str = "sim" if enabled else "disabled (external Mega)"
         self._min_angles: list[float] = [c.min_angle for c in SERVO_CONFIGS]
         self._max_angles: list[float] = [c.max_angle for c in SERVO_CONFIGS]
         self._inverted: list[bool] = [c.inverted for c in SERVO_CONFIGS]
@@ -59,7 +61,20 @@ class PiServoController:
         self._running = False
         self._loop_task: asyncio.Task[None] | None = None
 
+    @property
+    def pwm_enabled(self) -> bool:
+        return self._pwm_enabled
+
     async def start(self) -> None:
+        if not self._boot_enabled:
+            self._pwm_enabled = False
+            self.hardware_mode = "disabled (external Mega)"
+            logger.info(
+                "Arm servo PWM disabled via ARM_SERVOS_ENABLED=0 "
+                "(6 arm GPIO pins left unclaimed for external Arduino Mega)."
+            )
+            return
+
         if pigpio is not None:
             pi = pigpio.pi()
             if pi.connected:
@@ -98,8 +113,34 @@ class PiServoController:
             self._pi.stop()
             self._pi = None
 
-    def _write_all_servos(self) -> None:
+    def _release_all_servos(self) -> None:
         if self._pi is None:
+            return
+        for cfg in SERVO_CONFIGS:
+            try:
+                # 0 stops PWM pulses and frees pigpio DMA slots
+                self._pi.set_servo_pulsewidth(cfg.bcm_gpio, 0)
+            except Exception:
+                pass
+
+    def set_pwm_enabled(self, enabled: bool) -> None:
+        """Enable or disable the 6 arm servo PWM outputs at runtime."""
+        want = bool(enabled)
+        if not self._boot_enabled and want:
+            logger.info("Ignoring request to enable arm PWM because ARM_SERVOS_ENABLED=0 at boot.")
+            return
+        if want == self._pwm_enabled:
+            return
+        self._pwm_enabled = want
+        if not want:
+            self._release_all_servos()
+            logger.info("Released 6 arm servo PWM outputs (external Arduino Mega mode).")
+        else:
+            self._write_all_servos()
+            logger.info("Re-enabled 6 arm servo PWM outputs on Raspberry Pi.")
+
+    def _write_all_servos(self) -> None:
+        if self._pi is None or not self._pwm_enabled:
             return
         for i, (angle, cfg) in enumerate(zip(self._angles, SERVO_CONFIGS)):
             pulse = angle_to_pulse_us(
@@ -173,6 +214,9 @@ class PiServoController:
     async def _motion_loop(self) -> None:
         dt = 1.0 / SERVO_UPDATE_HZ
         while self._running:
+            if not self._pwm_enabled:
+                await asyncio.sleep(0.2)
+                continue
             if self._state != "ESTOPPED":
                 max_step = self._speed_dps * dt
                 any_moving = False

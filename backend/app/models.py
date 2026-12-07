@@ -2,7 +2,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 ArmState = Literal["DISCONNECTED", "READY", "MOVING", "ESTOPPED"]
-DriverType = Literal["mock", "serial", "pi_edge", "pi_bluetooth"]
+DriverType = Literal["mock", "serial", "pi_edge", "pi_bluetooth", "mega_pi_wifi", "mega_pi_bt"]
 
 
 class ArmTelemetry(BaseModel):
@@ -14,6 +14,7 @@ class ArmTelemetry(BaseModel):
     driver: DriverType
     port: str | None = None
     camera_available: bool = False
+    aux_connected: bool | None = None
     timestamp: float
 
 
@@ -52,3 +53,4 @@ class SwitchDriverCommand(BaseModel):
     driver: DriverType
     port: str | None = None
     pi_url: str | None = None
+    pi_port: str | None = None

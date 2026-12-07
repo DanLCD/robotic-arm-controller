@@ -108,12 +108,13 @@ export function useArmSocket() {
   }, [sendPayload]);
 
   const switchDriver = useCallback(
-    (driver: DriverType, port?: string, piUrl?: string) => {
+    (driver: DriverType, port?: string, piUrl?: string, piPort?: string) => {
       sendPayload({
         type: 'switch_driver',
         driver,
         port: port ?? null,
         pi_url: piUrl ?? null,
+        pi_port: piPort ?? null,
       });
     },
     [sendPayload]

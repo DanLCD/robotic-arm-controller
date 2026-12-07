@@ -19,6 +19,7 @@ from app.config import (
     settings,
 )
 from app.drivers.base import ArmDriver, CameraStreamProvider
+from app.drivers.hybrid_mega_pi import HybridMegaPiDriver
 from app.drivers.mock_driver import MockArmDriver
 from app.drivers.pi_bluetooth import PiBluetoothDriver
 from app.drivers.pi_edge import PiEdgeDriver
@@ -74,6 +75,7 @@ class ArmManager:
         driver_type: DriverType,
         port: str | None = None,
         pi_url: str | None = None,
+        pi_port: str | None = None,
     ) -> None:
         async with self._driver_lock:
             new_driver: ArmDriver
@@ -89,6 +91,26 @@ class ArmManager:
                 if not port:
                     raise ValueError("Bluetooth COM port must be specified for 'pi_bluetooth' driver")
                 new_driver = PiBluetoothDriver(port=port, baudrate=settings.serial_baud)
+            elif driver_type == "mega_pi_wifi":
+                if not port:
+                    raise ValueError("Arduino Mega COM port must be specified for 'mega_pi_wifi' driver")
+                new_driver = HybridMegaPiDriver(
+                    driver_type="mega_pi_wifi",
+                    mega_port=port,
+                    pi_url=pi_url,
+                    baudrate=settings.serial_baud,
+                )
+            elif driver_type == "mega_pi_bt":
+                if not port:
+                    raise ValueError("Arduino Mega COM port must be specified for 'mega_pi_bt' driver")
+                if not pi_port:
+                    raise ValueError("Raspberry Pi Bluetooth COM port must be specified for 'mega_pi_bt' driver")
+                new_driver = HybridMegaPiDriver(
+                    driver_type="mega_pi_bt",
+                    mega_port=port,
+                    pi_port=pi_port,
+                    baudrate=settings.serial_baud,
+                )
             else:
                 raise ValueError(f"Unsupported driver type: {driver_type}")
 
@@ -124,7 +146,12 @@ class ArmManager:
                 await self.driver.reset()
                 return StatusMessage(type="status", message="Arm reset to READY", driver=self.driver.driver_type)
             if isinstance(cmd, SwitchDriverCommand):
-                await self.switch_driver(cmd.driver, port=cmd.port, pi_url=cmd.pi_url)
+                await self.switch_driver(
+                    cmd.driver,
+                    port=cmd.port,
+                    pi_url=cmd.pi_url,
+                    pi_port=cmd.pi_port,
+                )
                 return StatusMessage(
                     type="status",
                     message=f"Switched to {cmd.driver} driver",

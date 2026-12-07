@@ -78,3 +78,17 @@ The Raspberry Pi 3B+ edge server also runs a built-in **Bluetooth Classic SPP (R
 3. **Connect from the Web UI**:
    - Start `./start_pi.sh` on the Raspberry Pi.
    - In the TopBar driver dropdown, select **Raspberry Pi (Bluetooth)**, choose the paired Bluetooth COM port (click Refresh if needed), and click **Connect**.
+
+---
+
+## Hybrid Mode: Arduino Mega (Arm) + Raspberry Pi (Conveyor, Gates & Camera)
+
+To avoid overloading the Raspberry Pi with 10 simultaneous PWM outputs, you can move the **6 arm servos** to an **Arduino Mega 2560** plugged into the PC via USB, while the Raspberry Pi handles only the **TB6600 conveyor stepper + 3 sorting gate servos (4 PWM channels)** and the **camera**:
+
+1. Move the 6 arm servo signal wires from Pi GPIOs `17, 18, 27, 22, 23, 24` to Arduino Mega pins `7, 6, 5, 4, 3, 2` (with external servo power and common ground to the Mega).
+2. Flash `drivers/arduino_mega/arm_controller/arm_controller.ino` to the Arduino Mega and plug it into the PC via USB.
+3. *(Optional)* Start the Raspberry Pi edge node with `ARM_SERVOS_ENABLED=0` so the 6 arm GPIO pins are never claimed at boot (the PC also releases them automatically when connecting in Hybrid mode):
+   ```bash
+   ARM_SERVOS_ENABLED=0 ./start_pi.sh
+   ```
+4. In the PC web UI TopBar, select **Mega + Pi (Wi-Fi)** or **Mega + Pi (Bluetooth)**, choose the Mega COM port and Pi address/BT port, and click **Connect**.

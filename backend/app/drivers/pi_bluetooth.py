@@ -136,9 +136,16 @@ class PiBluetoothDriver(ArmDriver):
 
     driver_type: DriverType = "pi_bluetooth"
 
-    def __init__(self, port: str, baudrate: int = settings.serial_baud) -> None:
+    def __init__(
+        self,
+        port: str,
+        baudrate: int = settings.serial_baud,
+        *,
+        arm_pwm_enabled: bool = True,
+    ) -> None:
         self._port = port
         self._baudrate = baudrate
+        self._arm_pwm_enabled = arm_pwm_enabled
         self._serial: serial.Serial | None = None
         self._running = False
         self._reader_task: asyncio.Task[None] | None = None
@@ -184,9 +191,11 @@ class PiBluetoothDriver(ArmDriver):
         self._reader_task = asyncio.create_task(self._read_loop())
         self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
         try:
-            await self.sync_joint_config(DEFAULT_JOINTS)
+            await self.set_arm_pwm_enabled(self._arm_pwm_enabled)
+            if self._arm_pwm_enabled:
+                await self.sync_joint_config(DEFAULT_JOINTS)
         except Exception:
-            logger.debug("Could not sync initial joint inversion over Bluetooth")
+            logger.debug("Could not sync initial arm PWM/joint inversion over Bluetooth")
 
     async def _close_serial_handle(self) -> None:
         ser = self._serial
@@ -259,6 +268,13 @@ class PiBluetoothDriver(ArmDriver):
             raise RuntimeError("Arm is ESTOPPED; send reset before homing")
         home_angles = [j.home_angle for j in DEFAULT_JOINTS]
         await self.set_joints(home_angles, settings.default_speed_dps)
+
+    async def set_arm_pwm_enabled(self, enabled: bool) -> None:
+        self._arm_pwm_enabled = bool(enabled)
+        if self._serial is None or not self._serial.is_open or self._state == "DISCONNECTED":
+            return
+        flag = "1" if self._arm_pwm_enabled else "0"
+        await self._send_raw(f"<AP:{flag}>\n".encode("ascii"))
 
     async def sync_joint_config(self, joints: list) -> None:
         if self._serial is None or not self._serial.is_open or self._state == "DISCONNECTED":

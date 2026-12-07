@@ -20,7 +20,7 @@ from servo_controller import PiServoController
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
-controller = PiServoController()
+controller = PiServoController(enabled=os.environ.get("ARM_SERVOS_ENABLED", "1") != "0")
 conveyor = PiConveyorController()
 camera = PiCameraStreamer()
 bt_server = PiBluetoothServer(controller, camera, conveyor)
@@ -76,6 +76,7 @@ async def health() -> dict:
     return {
         "status": "ok",
         "hardware": controller.hardware_mode,
+        "arm_pwm_enabled": controller.pwm_enabled,
         "camera_available": camera.is_available,
         "camera_backend": camera.backend_name,
         "bluetooth_listening": bt_server.is_available,
@@ -143,6 +144,8 @@ async def arm_ws(websocket: WebSocket) -> None:
                     conveyor.update_gate_defaults(msg["gates"])
                 elif cmd == "set_joint_config":
                     controller.update_joint_configs(msg["joints"])
+                elif cmd == "set_arm_pwm":
+                    controller.set_pwm_enabled(bool(msg.get("enabled", True)))
                 else:
                     await websocket.send_text(
                         json.dumps({"type": "error", "message": f"Unknown command: {cmd}"})

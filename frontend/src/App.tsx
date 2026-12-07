@@ -114,6 +114,7 @@ export function App() {
         state={armState}
         driver={driver}
         activePort={telemetry?.port ?? null}
+        auxConnected={telemetry?.aux_connected ?? null}
         ports={ports}
         controlMode={controlMode}
         cameraOpen={cameraOpen}

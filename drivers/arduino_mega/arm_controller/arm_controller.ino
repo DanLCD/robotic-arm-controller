@@ -3,11 +3,13 @@
  *
  * Protocol (115200 baud, framed with '<' and '>'):
  *   PC -> Mega:
- *     <M:a0,a1,a2,a3,a4,a5,spd>  Move joints to angles (deg) at spd (deg/s)
- *     <H>                        Move to HOME_ANGLES
- *     <E>                        Emergency Stop (freeze motion, enter ESTOPPED)
- *     <R>                        Reset from ESTOPPED to READY
- *     <P>                        Ping
+ *     <M:a0,a1,a2,a3,a4,a5,spd>       Move joints to angles (deg) at spd (deg/s)
+ *     <H>                             Move to HOME_ANGLES
+ *     <E>                             Emergency Stop (freeze motion, enter ESTOPPED)
+ *     <R>                             Reset from ESTOPPED to READY
+ *     <I:f0,f1,f2,f3,f4,f5>           Set per-joint inversion flags (0 or 1)
+ *     <L:lo0,hi0,...,lo5,hi5>         Set per-joint min/max angle limits (deg)
+ *     <P>                             Ping
  *
  *   Mega -> PC:
  *     <TEL:a0,a1,a2,a3,a4,a5,STATE>
@@ -28,6 +30,9 @@ enum ArmState {
 };
 
 Servo servos[NUM_JOINTS];
+float minAngles[NUM_JOINTS];
+float maxAngles[NUM_JOINTS];
+bool invertServo[NUM_JOINTS];
 float currentAngles[NUM_JOINTS];
 float targetAngles[NUM_JOINTS];
 float motionSpeedDps = DEFAULT_SPEED_DPS;
@@ -58,7 +63,7 @@ const char* stateToString(ArmState s) {
 void writeServos() {
   for (uint8_t i = 0; i < NUM_JOINTS; ++i) {
     int deg = (int)(currentAngles[i] + 0.5f);
-    if (INVERT_SERVO[i]) {
+    if (invertServo[i]) {
       deg = 180 - deg;
     }
     servos[i].write(deg);
@@ -96,7 +101,7 @@ void handleMoveCommand(char* payload) {
   }
 
   for (uint8_t i = 0; i < NUM_JOINTS; ++i) {
-    targetAngles[i] = clampFloat(parsed[i], MIN_ANGLES[i], MAX_ANGLES[i]);
+    targetAngles[i] = clampFloat(parsed[i], minAngles[i], maxAngles[i]);
   }
 
   if (count == NUM_JOINTS + 1) {
@@ -114,7 +119,7 @@ void handleHomeCommand() {
   }
 
   for (uint8_t i = 0; i < NUM_JOINTS; ++i) {
-    targetAngles[i] = clampFloat(HOME_ANGLES[i], MIN_ANGLES[i], MAX_ANGLES[i]);
+    targetAngles[i] = clampFloat(HOME_ANGLES[i], minAngles[i], maxAngles[i]);
   }
   motionSpeedDps = DEFAULT_SPEED_DPS;
   armState = STATE_MOVING;
@@ -141,6 +146,55 @@ void handleResetCommand() {
   sendTelemetry();
 }
 
+void handleInvertCommand(char* payload) {
+  bool parsed[NUM_JOINTS];
+  uint8_t count = 0;
+  char* token = strtok(payload, ",");
+
+  while (token != nullptr && count < NUM_JOINTS) {
+    parsed[count++] = (atoi(token) != 0);
+    token = strtok(nullptr, ",");
+  }
+
+  if (count != NUM_JOINTS) {
+    Serial.println("<ERR:BAD_ARG_COUNT>");
+    return;
+  }
+
+  for (uint8_t i = 0; i < NUM_JOINTS; ++i) {
+    invertServo[i] = parsed[i];
+  }
+  writeServos();
+  Serial.println("<OK:I>");
+}
+
+void handleLimitsCommand(char* payload) {
+  float parsed[NUM_JOINTS * 2];
+  uint8_t count = 0;
+  char* token = strtok(payload, ",");
+
+  while (token != nullptr && count < (NUM_JOINTS * 2)) {
+    parsed[count++] = (float)atof(token);
+    token = strtok(nullptr, ",");
+  }
+
+  if (count != NUM_JOINTS * 2) {
+    Serial.println("<ERR:BAD_ARG_COUNT>");
+    return;
+  }
+
+  for (uint8_t i = 0; i < NUM_JOINTS; ++i) {
+    float lo = clampFloat(parsed[i * 2], 0.0f, 180.0f);
+    float hi = clampFloat(parsed[i * 2 + 1], lo, 180.0f);
+    minAngles[i] = lo;
+    maxAngles[i] = hi;
+    currentAngles[i] = clampFloat(currentAngles[i], lo, hi);
+    targetAngles[i] = clampFloat(targetAngles[i], lo, hi);
+  }
+  writeServos();
+  Serial.println("<OK:L>");
+}
+
 void processFrame(char* frame) {
   if (frame[0] == '\0') {
     return;
@@ -154,6 +208,10 @@ void processFrame(char* frame) {
     handleEstopCommand();
   } else if (strcmp(frame, "R") == 0) {
     handleResetCommand();
+  } else if (strncmp(frame, "I:", 2) == 0) {
+    handleInvertCommand(frame + 2);
+  } else if (strncmp(frame, "L:", 2) == 0) {
+    handleLimitsCommand(frame + 2);
   } else if (strcmp(frame, "P") == 0) {
     Serial.println("<PONG>");
   } else {
@@ -222,7 +280,10 @@ void setup() {
   Serial.begin(SERIAL_BAUD);
 
   for (uint8_t i = 0; i < NUM_JOINTS; ++i) {
-    float home = clampFloat(HOME_ANGLES[i], MIN_ANGLES[i], MAX_ANGLES[i]);
+    minAngles[i] = MIN_ANGLES[i];
+    maxAngles[i] = MAX_ANGLES[i];
+    invertServo[i] = INVERT_SERVO[i];
+    float home = clampFloat(HOME_ANGLES[i], minAngles[i], maxAngles[i]);
     currentAngles[i] = home;
     targetAngles[i] = home;
     servos[i].attach(SERVO_PINS[i]);

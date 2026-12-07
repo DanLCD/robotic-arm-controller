@@ -296,6 +296,11 @@ class PiBluetoothServer:
                 flags = [p.strip() == "1" for p in frame[2:].split(",")]
                 self._controller.set_inversions(flags)
                 send_line("<OK:I>")
+            elif frame.startswith("AP:"):
+                # <AP:0|1> enable/disable 6 arm servo PWM outputs (0 when Mega drives arm)
+                enabled = frame[3:].strip() != "0"
+                self._controller.set_pwm_enabled(enabled)
+                send_line("<OK:AP>")
             elif frame == "P":
                 send_line("<PONG>")
             elif frame == "C:1":

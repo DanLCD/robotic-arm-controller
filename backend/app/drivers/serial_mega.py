@@ -106,6 +106,10 @@ class SerialMegaDriver(ArmDriver):
         self._running = True
         self._state = "READY"
         self._reader_task = asyncio.create_task(self._read_loop())
+        try:
+            await self.sync_joint_config(DEFAULT_JOINTS)
+        except Exception:
+            logger.debug("Could not sync initial joint config to Arduino Mega")
 
     async def _close_serial_handle(self) -> None:
         ser = self._serial
@@ -159,6 +163,14 @@ class SerialMegaDriver(ArmDriver):
             raise RuntimeError("Arm is ESTOPPED; send reset before homing")
         home_angles = [j.home_angle for j in DEFAULT_JOINTS]
         await self.set_joints(home_angles, settings.default_speed_dps)
+
+    async def sync_joint_config(self, joints: list) -> None:
+        if self._serial is None or not self._serial.is_open or self._state == "DISCONNECTED":
+            return
+        limits_csv = ",".join(f"{float(j.min_angle):.1f},{float(j.max_angle):.1f}" for j in joints)
+        flags_csv = ",".join("1" if j.inverted else "0" for j in joints)
+        await self._send_raw(f"<L:{limits_csv}>\n".encode("ascii"))
+        await self._send_raw(f"<I:{flags_csv}>\n".encode("ascii"))
 
     async def estop(self) -> None:
         self._state = "ESTOPPED"

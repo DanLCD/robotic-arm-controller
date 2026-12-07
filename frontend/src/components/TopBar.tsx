@@ -17,6 +17,7 @@ interface TopBarProps {
   state: ArmState;
   driver: DriverType;
   activePort: string | null;
+  auxConnected?: boolean | null;
   ports: SerialPortInfo[];
   controlMode: ControlMode;
   cameraOpen: boolean;
@@ -25,7 +26,7 @@ interface TopBarProps {
   onToggleCamera: () => void;
   onOpenSettings: () => void;
   onRefreshPorts: () => void;
-  onSwitchDriver: (driver: DriverType, port?: string, piUrl?: string) => void;
+  onSwitchDriver: (driver: DriverType, port?: string, piUrl?: string, piPort?: string) => void;
   onHome: () => void;
   onEstop: () => void;
   onReset: () => void;
@@ -60,6 +61,7 @@ export function TopBar({
   state,
   driver,
   activePort,
+  auxConnected = null,
   ports,
   controlMode,
   cameraOpen,
@@ -74,6 +76,7 @@ export function TopBar({
   onReset,
 }: TopBarProps) {
   const [selectedPort, setSelectedPort] = useState<string>(ports[0]?.device ?? '');
+  const [selectedPiBtPort, setSelectedPiBtPort] = useState<string>(ports[1]?.device ?? '');
   const [selectedMode, setSelectedMode] = useState<DriverType>(driver);
   const [piUrl, setPiUrl] = useState<string>(() => {
     try {
@@ -114,6 +117,15 @@ export function TopBar({
       ? activePort
       : ports[0]?.device ?? '';
 
+  const hasSelectedPiBtPort = ports.some((p) => p.device === selectedPiBtPort);
+  const effectivePiBtPort = hasSelectedPiBtPort
+    ? selectedPiBtPort
+    : ports.find((p) => p.device !== effectivePort)?.device ?? ports[0]?.device ?? '';
+
+  const isHybridDriver = driver === 'mega_pi_wifi' || driver === 'mega_pi_bt';
+  const hybridNeedsReconnect =
+    isHybridDriver && (state === 'DISCONNECTED' || auxConnected === false);
+
   return (
     <header className="shrink-0 flex min-h-14 flex-wrap items-center justify-between gap-3 border-b border-[rgba(237,237,237,0.08)] bg-[#19191b] px-4 py-2">
       {/* Left: Flat Wordmark + Quiet Status */}
@@ -133,6 +145,11 @@ export function TopBar({
           <span className="font-medium text-[#ededed]">{statusLabel}</span>
           {activePort && (
             <span className="font-mono text-[#85858b]">{activePort}</span>
+          )}
+          {isHybridDriver && auxConnected === false && (
+            <span className="rounded bg-[#e5a93c]/15 px-1.5 py-0.5 text-[11px] font-medium text-[#e5a93c]">
+              Pi offline
+            </span>
           )}
         </div>
       </div>
@@ -217,9 +234,150 @@ export function TopBar({
           <option value="serial">Arduino Mega</option>
           <option value="pi_edge">Raspberry Pi (Wi-Fi)</option>
           <option value="pi_bluetooth">Raspberry Pi (Bluetooth)</option>
+          <option value="mega_pi_wifi">Mega + Pi (Wi-Fi)</option>
+          <option value="mega_pi_bt">Mega + Pi (Bluetooth)</option>
         </select>
 
-        {selectedMode === 'pi_edge' ? (
+        {selectedMode === 'mega_pi_wifi' ? (
+          <div className="flex flex-wrap items-center gap-1">
+            <select
+              value={effectivePort}
+              onChange={(e) => setSelectedPort(e.target.value)}
+              disabled={!connected || ports.length === 0}
+              aria-label="Arduino Mega COM port"
+              title="Arduino Mega USB COM port"
+              className="h-8 w-36 rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-2 font-mono text-xs text-[#ededed] transition-colors duration-150 hover:border-[rgba(237,237,237,0.16)] disabled:opacity-40"
+            >
+              {ports.length === 0 ? (
+                <option value="">No Mega port</option>
+              ) : (
+                ports.map((p) => (
+                  <option key={p.device} value={p.device}>
+                    Mega: {p.device} — {p.description}
+                  </option>
+                ))
+              )}
+            </select>
+            <button
+              type="button"
+              onClick={onRefreshPorts}
+              title="Refresh serial & Bluetooth ports"
+              aria-label="Refresh serial & Bluetooth ports"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] text-[#a1a1a6] transition-colors duration-150 hover:border-[rgba(237,237,237,0.16)] hover:text-[#ededed]"
+            >
+              <RefreshCw size={16} strokeWidth={1.5} />
+            </button>
+            <input
+              type="text"
+              value={piUrl}
+              onChange={(e) => handlePiUrlChange(e.target.value)}
+              placeholder="Pi: 192.168.1.50:8001"
+              aria-label="Raspberry Pi address"
+              title="Raspberry Pi Wi-Fi address"
+              disabled={!connected}
+              className="h-8 w-40 rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-2 font-mono text-xs text-[#ededed] placeholder:text-[#85858b] transition-colors duration-150 hover:border-[rgba(237,237,237,0.16)] disabled:opacity-40"
+            />
+            {(driver !== 'mega_pi_wifi' ||
+              hybridNeedsReconnect ||
+              !activePort?.startsWith(`${effectivePort} + `) ||
+              !activePort?.includes(piUrl.trim())) && (
+              <button
+                type="button"
+                onClick={() =>
+                  onSwitchDriver('mega_pi_wifi', effectivePort, piUrl.trim())
+                }
+                disabled={!connected || !effectivePort || !piUrl.trim()}
+                className={`inline-flex h-8 items-center rounded-lg px-3 text-xs font-medium transition-colors duration-150 disabled:opacity-40 ${
+                  driver === 'mega_pi_wifi' && hybridNeedsReconnect
+                    ? 'bg-[#e5a93c] text-[#141415] hover:bg-[#edb854]'
+                    : 'border border-[rgba(237,237,237,0.16)] bg-[#232325] text-[#ededed] hover:bg-[#2c2c30]'
+                }`}
+              >
+                {driver === 'mega_pi_wifi' && hybridNeedsReconnect
+                  ? 'Reconnect'
+                  : 'Connect'}
+              </button>
+            )}
+          </div>
+        ) : selectedMode === 'mega_pi_bt' ? (
+          <div className="flex flex-wrap items-center gap-1">
+            <select
+              value={effectivePort}
+              onChange={(e) => setSelectedPort(e.target.value)}
+              disabled={!connected || ports.length === 0}
+              aria-label="Arduino Mega COM port"
+              title="Arduino Mega USB COM port"
+              className="h-8 w-36 rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-2 font-mono text-xs text-[#ededed] transition-colors duration-150 hover:border-[rgba(237,237,237,0.16)] disabled:opacity-40"
+            >
+              {ports.length === 0 ? (
+                <option value="">No Mega port</option>
+              ) : (
+                ports.map((p) => (
+                  <option key={p.device} value={p.device}>
+                    Mega: {p.device} — {p.description}
+                  </option>
+                ))
+              )}
+            </select>
+            <select
+              value={effectivePiBtPort}
+              onChange={(e) => setSelectedPiBtPort(e.target.value)}
+              disabled={!connected || ports.length === 0}
+              aria-label="Raspberry Pi Bluetooth COM port"
+              title="Raspberry Pi Bluetooth COM port"
+              className="h-8 w-36 rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-2 font-mono text-xs text-[#ededed] transition-colors duration-150 hover:border-[rgba(237,237,237,0.16)] disabled:opacity-40"
+            >
+              {ports.length === 0 ? (
+                <option value="">No Pi BT port</option>
+              ) : (
+                ports.map((p) => (
+                  <option key={p.device} value={p.device}>
+                    Pi BT: {p.device} — {p.description}
+                  </option>
+                ))
+              )}
+            </select>
+            <button
+              type="button"
+              onClick={onRefreshPorts}
+              title="Refresh serial & Bluetooth ports"
+              aria-label="Refresh serial & Bluetooth ports"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] text-[#a1a1a6] transition-colors duration-150 hover:border-[rgba(237,237,237,0.16)] hover:text-[#ededed]"
+            >
+              <RefreshCw size={16} strokeWidth={1.5} />
+            </button>
+            {(driver !== 'mega_pi_bt' ||
+              hybridNeedsReconnect ||
+              activePort !== `${effectivePort} + BT:${effectivePiBtPort}`) && (
+              <button
+                type="button"
+                onClick={() =>
+                  onSwitchDriver('mega_pi_bt', effectivePort, undefined, effectivePiBtPort)
+                }
+                disabled={
+                  !connected ||
+                  !effectivePort ||
+                  !effectivePiBtPort ||
+                  effectivePort === effectivePiBtPort
+                }
+                title={
+                  effectivePort && effectivePort === effectivePiBtPort
+                    ? 'Select two different COM ports for Mega and Raspberry Pi Bluetooth'
+                    : undefined
+                }
+                className={`inline-flex h-8 items-center rounded-lg px-3 text-xs font-medium transition-colors duration-150 disabled:opacity-40 ${
+                  driver === 'mega_pi_bt' && hybridNeedsReconnect
+                    ? 'bg-[#e5a93c] text-[#141415] hover:bg-[#edb854]'
+                    : 'border border-[rgba(237,237,237,0.16)] bg-[#232325] text-[#ededed] hover:bg-[#2c2c30]'
+                }`}
+              >
+                {driver === 'mega_pi_bt' && hybridNeedsReconnect
+                  ? 'Reconnect'
+                  : 'Connect'}
+              </button>
+            )}
+          </div>
+        ) : selectedMode === 'pi_edge' ? (
           <div className="flex items-center gap-1">
             <input
               type="text"

@@ -31,6 +31,6 @@ constexpr unsigned long TELEMETRY_INTERVAL_MS = 50;   // 20 Hz telemetry
 constexpr unsigned long SERVO_UPDATE_INTERVAL_MS = 10; // 100 Hz interpolation
 
 // Frame buffer size for deterministic, heap-free serial parsing
-constexpr size_t RX_BUFFER_SIZE = 96;
+constexpr size_t RX_BUFFER_SIZE = 128;
 
 #endif // ARM_CONFIG_H

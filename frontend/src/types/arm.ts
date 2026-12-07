@@ -1,5 +1,11 @@
 export type ArmState = 'DISCONNECTED' | 'READY' | 'MOVING' | 'ESTOPPED';
-export type DriverType = 'mock' | 'serial' | 'pi_edge' | 'pi_bluetooth';
+export type DriverType =
+  | 'mock'
+  | 'serial'
+  | 'pi_edge'
+  | 'pi_bluetooth'
+  | 'mega_pi_wifi'
+  | 'mega_pi_bt';
 
 export interface JointConfig {
   id: number;
@@ -19,6 +25,7 @@ export interface ArmTelemetry {
   driver: DriverType;
   port: string | null;
   camera_available: boolean;
+  aux_connected?: boolean | null;
   timestamp: number;
 }
 
