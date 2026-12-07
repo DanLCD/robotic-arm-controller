@@ -77,7 +77,8 @@ class PiCameraStreamer:
             return False
 
         try:
-            cam = Picamera2()
+            tuning = Picamera2.load_tuning_file("ov5647_noir.json")
+            cam = Picamera2(tuning=tuning)
             # In libcamera/Picamera2, 'BGR888' stores pixels in [R, G, B] memory order
             # matching PIL.Image.fromarray() (whereas 'RGB888' swaps Red and Blue).
             cfg = cam.create_video_configuration(
