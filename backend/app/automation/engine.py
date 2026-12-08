@@ -53,10 +53,27 @@ class AutomationEngine:
         }
 
         self._vision_task: asyncio.Task[None] | None = None
+        self._edge_poll_task: asyncio.Task[None] | None = None
         self._active_tasks: set[asyncio.Task[None]] = set()
         self._arm_busy: bool = False
+        self._running_on_pi: bool = False
+        self.edge_online: bool = True
+
+    def _build_edge_config_payload(self) -> dict[str, Any]:
+        return {
+            "auto_start_on_boot": self.config.auto_start_on_pi_boot,
+            "mode": "sorting" if self.config.mode == "sorting" else "detect_only",
+            "belt_speed_hz": self.config.belt_speed_hz,
+            "belt_invert": self.config.belt_invert,
+            "roi": list(self.config.roi),
+            "min_area_pct": self.config.min_area_pct,
+            "confirm_frames": self.config.confirm_frames,
+            "gates": {k: v.model_dump() for k, v in self.config.gates.items()},
+            "hsv_ranges": self.config.hsv_ranges,
+        }
 
     def get_state(self) -> dict[str, Any]:
+        driver = self._get_driver()
         return {
             "running": self.running,
             "mode": self.config.mode,
@@ -67,6 +84,9 @@ class AutomationEngine:
             "belt_speed_hz": self.config.belt_speed_hz,
             "belt_direction": self.belt_direction,
             "gates": dict(self.gates),
+            "edge_supported": driver.supports_edge_automation,
+            "edge_online": self.edge_online,
+            "edge_dashboard_url": driver.edge_dashboard_url,
             "config": self.config.model_dump(),
         }
 
@@ -159,6 +179,48 @@ class AutomationEngine:
     def reset_counts(self) -> None:
         self.counts = {"red": 0, "blue": 0, "yellow": 0}
 
+    async def sync_edge_config_if_supported(self) -> None:
+        driver = self._get_driver()
+        if driver.supports_edge_automation:
+            try:
+                await driver.sync_edge_automation_config(self._build_edge_config_payload())
+                self.edge_online = True
+            except Exception as exc:
+                logger.debug("Could not sync automation config to Pi: %s", exc)
+
+    async def _edge_poll_loop(self) -> None:
+        while self.running and self._running_on_pi:
+            driver = self._get_driver()
+            if not driver.supports_edge_automation:
+                await asyncio.sleep(1.0)
+                continue
+            try:
+                pi_state = await driver.get_edge_automation_state()
+                if isinstance(pi_state, dict):
+                    self.edge_online = True
+                    if isinstance(pi_state.get("counts"), dict):
+                        for c in ("red", "blue", "yellow"):
+                            if c in pi_state["counts"]:
+                                self.counts[c] = int(pi_state["counts"][c])
+                    if isinstance(pi_state.get("phase"), str):
+                        self.phase = pi_state["phase"]
+                    if "belt_running" in pi_state:
+                        self.belt_running = bool(pi_state["belt_running"])
+                    if isinstance(pi_state.get("gates"), dict):
+                        for c in ("red", "blue", "yellow"):
+                            if c in pi_state["gates"]:
+                                self.gates[c] = float(pi_state["gates"][c])
+                    if pi_state.get("running") is False:
+                        self.running = False
+                        self._running_on_pi = False
+                        break
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                self.edge_online = False
+                self.phase = "Pi unreachable (sorting continues on Pi)"
+            await asyncio.sleep(1.0)
+
     async def set_belt(
         self, running: bool, speed_hz: int | None = None, direction: int = 1
     ) -> None:
@@ -177,9 +239,35 @@ class AutomationEngine:
     async def start(self) -> None:
         if self.running:
             return
+        driver = self._get_driver()
         self.running = True
         self._arm_busy = False
         self.detector.reset()
+
+        if self.config.run_on_pi and driver.supports_edge_automation:
+            edge_mode = "sorting" if self.config.mode == "sorting" else "detect_only"
+            try:
+                await driver.sync_edge_automation_config(self._build_edge_config_payload())
+                pi_state = await driver.start_edge_automation(edge_mode)
+                self._running_on_pi = True
+                self.edge_online = True
+                self.belt_running = True
+                if isinstance(pi_state, dict) and isinstance(pi_state.get("phase"), str):
+                    self.phase = pi_state["phase"]
+                else:
+                    self.phase = "Scanning (Pi)" if edge_mode == "sorting" else "Scanning (Pi -> Arm)"
+                if edge_mode == "detect_only":
+                    driver.set_bottle_detected_callback(self.handle_detected_bottle)
+                else:
+                    self._edge_poll_task = asyncio.create_task(self._edge_poll_loop())
+                return
+            except Exception:
+                self.running = False
+                self._running_on_pi = False
+                self.phase = "Idle"
+                raise
+
+        self._running_on_pi = False
         self.phase = "Scanning"
 
         # Ensure all gates start closed
@@ -190,23 +278,38 @@ class AutomationEngine:
         self._vision_task = asyncio.create_task(self._vision_loop())
 
     async def stop(self) -> None:
+        was_on_pi = self._running_on_pi
         self.running = False
+        self._running_on_pi = False
         self._arm_busy = False
         self.phase = "Idle"
 
-        if self._vision_task is not None:
-            self._vision_task.cancel()
-            try:
-                await self._vision_task
-            except asyncio.CancelledError:
-                pass
-            self._vision_task = None
+        driver = self._get_driver()
+        driver.set_bottle_detected_callback(None)
+
+        for attr in ("_vision_task", "_edge_poll_task"):
+            task = getattr(self, attr)
+            setattr(self, attr, None)
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
 
         for task in list(self._active_tasks):
             task.cancel()
         if self._active_tasks:
             await asyncio.gather(*self._active_tasks, return_exceptions=True)
             self._active_tasks.clear()
+
+        if was_on_pi and driver.supports_edge_automation:
+            try:
+                await driver.stop_edge_automation()
+                self.belt_running = False
+                return
+            except Exception:
+                pass
 
         try:
             await self.set_belt(False, self.config.belt_speed_hz, 1)

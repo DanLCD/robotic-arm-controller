@@ -35,6 +35,9 @@ class ArmPickPoses(BaseModel):
 
 class AutomationConfig(BaseModel):
     mode: AutomationMode = "sorting"
+    run_on_pi: bool = False
+    auto_start_on_pi_boot: bool = False
+    belt_invert: bool = False
     belt_speed_hz: int = Field(default=800, ge=100, le=3000)
     roi: list[float] = Field(default_factory=lambda: [0.25, 0.20, 0.75, 0.80])
     min_area_pct: float = Field(default=4.0, ge=0.5, le=50.0)

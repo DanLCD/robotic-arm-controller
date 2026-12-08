@@ -36,6 +36,8 @@ def parse_bt_frame(raw_frame: str) -> tuple[str, Any]:
         return ("OK", frame[3:])
     if frame.startswith("ERR:"):
         return ("ERR", frame[4:])
+    if frame.startswith("DET:"):
+        return ("DET", frame[4:].strip().lower())
     if frame.startswith("IMG:"):
         try:
             jpeg_bytes = base64.b64decode(frame[4:], validate=True)
@@ -201,6 +203,10 @@ class PiBluetoothDriver(ArmDriver):
         self._speed_dps: float = settings.default_speed_dps
         self._state: ArmState = "DISCONNECTED"
         self._last_error: str | None = None
+        self._on_bottle_detected = None
+
+    def set_bottle_detected_callback(self, callback: Any) -> None:
+        self._on_bottle_detected = callback
 
     async def connect(self) -> None:
         if self._running and self._serial is not None and self._serial.is_open:
@@ -333,6 +339,12 @@ class PiBluetoothDriver(ArmDriver):
             vals.append(f"{float(angle):.1f}")
         await self._send_raw(f"<GC:{','.join(vals)}>\n".encode("ascii"))
 
+    async def sync_belt_invert(self, inverted: bool) -> None:
+        if self._serial is None or not self._serial.is_open or self._state == "DISCONNECTED":
+            return
+        flag = "1" if inverted else "0"
+        await self._send_raw(f"<BI:{flag}>\n".encode("ascii"))
+
     async def estop(self) -> None:
         self._state = "ESTOPPED"
         self._targets = list(self._angles)
@@ -415,6 +427,9 @@ class PiBluetoothDriver(ArmDriver):
             self.camera.set_available(cam_available)
         elif kind == "IMG":
             self.camera.push_frame(payload)
+        elif kind == "DET":
+            if payload in ("red", "blue", "yellow") and self._on_bottle_detected is not None:
+                asyncio.create_task(self._on_bottle_detected(payload))
         elif kind == "ERR":
             self._last_error = str(payload)
             logger.warning("Raspberry Pi BT error frame: %s", payload)

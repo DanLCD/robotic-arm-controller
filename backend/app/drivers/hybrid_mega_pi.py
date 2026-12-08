@@ -113,6 +113,35 @@ class HybridMegaPiDriver(ArmDriver):
     async def sync_gate_config(self, gates: dict[str, Any]) -> None:
         await self._pi.sync_gate_config(gates)
 
+    async def sync_belt_invert(self, inverted: bool) -> None:
+        await self._pi.sync_belt_invert(inverted)
+
+    @property
+    def supports_edge_automation(self) -> bool:
+        return self._pi.supports_edge_automation
+
+    @property
+    def edge_dashboard_url(self) -> str | None:
+        return self._pi.edge_dashboard_url
+
+    def set_bottle_detected_callback(self, callback: Any) -> None:
+        self._pi.set_bottle_detected_callback(callback)
+
+    async def sync_edge_automation_config(self, cfg: dict[str, Any]) -> dict[str, Any] | None:
+        return await self._pi.sync_edge_automation_config(cfg)
+
+    async def start_edge_automation(self, mode: str) -> dict[str, Any]:
+        return await self._pi.start_edge_automation(mode)
+
+    async def stop_edge_automation(self) -> dict[str, Any] | None:
+        return await self._pi.stop_edge_automation()
+
+    async def reset_edge_automation_counts(self) -> dict[str, Any] | None:
+        return await self._pi.reset_edge_automation_counts()
+
+    async def get_edge_automation_state(self) -> dict[str, Any] | None:
+        return await self._pi.get_edge_automation_state()
+
     async def estop(self) -> None:
         results = await asyncio.gather(
             self._arm.estop(),

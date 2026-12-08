@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Raspberry Pi — Autonomous Sorter</title>
+  <style>
+    :root { --bg:#141415; --card:#19191b; --line:rgba(237,237,237,.1); --text:#ededed; --muted:#8c8c94; --amber:#e5a93c; --red:#e5484d; --green:#4cc38a; --blue:#4f9cf9; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); }
+    header { display:flex; align-items:center; justify-content:space-between; padding:12px 16px; background:var(--card); border-bottom:1px solid var(--line); }
+    header h1 { margin:0; font-size:15px; font-weight:600; }
+    .pill { font-family:monospace; font-size:12px; padding:3px 8px; border-radius:999px; background:#232325; color:var(--muted); }
+    .pill.run { background:rgba(76,195,138,.18); color:var(--green); }
+    main { max-width:960px; margin:0 auto; padding:16px; display:grid; gap:14px; grid-template-columns:1fr; }
+    @media (min-width:820px){ main { grid-template-columns:1.25fr 1fr; } }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; display:flex; flex-direction:column; gap:12px; }
+    .row { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+    .title { font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+    .btn { height:32px; padding:0 12px; border-radius:8px; border:1px solid var(--line); background:#232325; color:var(--text); font-size:12px; font-weight:500; cursor:pointer; }
+    .btn:hover { background:#2d2d31; }
+    .btn.primary { background:var(--amber); color:#141415; border:none; }
+    .btn.danger { background:var(--red); color:#fff; border:none; }
+    .btn.active { border-color:var(--amber); color:var(--amber); }
+    .counts { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+    .cnt { background:#141415; border:1px solid var(--line); border-radius:8px; padding:10px; text-align:center; }
+    .cnt .num { font-family:monospace; font-size:22px; font-weight:600; }
+    .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; }
+    .cam-box { background:#0f0f10; border:1px solid var(--line); border-radius:8px; min-height:240px; display:flex; align-items:center; justify-content:center; overflow:hidden; }
+    .cam-box img { width:100%; height:auto; max-height:360px; object-fit:contain; display:block; }
+    label.chk { display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer; }
+    input[type=range] { width:100%; accent-color:var(--amber); }
+    .err { font-size:12px; color:var(--red); font-family:monospace; min-height:16px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Raspberry Pi Autonomous Sorter</h1>
+    <div class="row">
+      <span id="statusPill" class="pill">Connecting...</span>
+      <button class="btn danger" onclick="api('/automation/stop','POST')">E-Stop</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="card">
+      <div class="row">
+        <span class="title">Autonomous Sorting</span>
+        <div class="row">
+          <button id="btnStart" class="btn primary" onclick="api('/automation/start','POST',{mode:'sorting'})">Start</button>
+          <button id="btnStop" class="btn danger" style="display:none" onclick="api('/automation/stop','POST')">Stop</button>
+          <button class="btn" onclick="api('/automation/reset-counts','POST')">Reset counts</button>
+        </div>
+      </div>
+
+      <div class="row" style="font-family:monospace;font-size:12px;color:var(--muted)">
+        <span>Phase: <strong id="phase" style="color:var(--text)">Idle</strong></span>
+        <span>OpenCV: <strong id="cvFlag" style="color:var(--text)">—</strong></span>
+      </div>
+
+      <div class="counts">
+        <div class="cnt"><div style="font-size:12px;color:var(--muted)"><span class="dot" style="background:var(--red)"></span>Red</div><div id="cntRed" class="num">0</div></div>
+        <div class="cnt"><div style="font-size:12px;color:var(--muted)"><span class="dot" style="background:var(--blue)"></span>Blue</div><div id="cntBlue" class="num">0</div></div>
+        <div class="cnt"><div style="font-size:12px;color:var(--muted)"><span class="dot" style="background:var(--amber)"></span>Yellow</div><div id="cntYellow" class="num">0</div></div>
+      </div>
+
+      <div class="row">
+        <span class="title">Live Camera (On-Demand)</span>
+        <button id="btnCam" class="btn" onclick="toggleCam()">Show camera</button>
+      </div>
+      <div class="cam-box">
+        <img id="camImg" style="display:none" alt="Pi camera" />
+        <span id="camPlaceholder" style="font-size:12px;color:var(--muted)">Camera preview paused (saves Pi CPU &amp; bandwidth)</span>
+      </div>
+      <div id="errBox" class="err"></div>
+    </section>
+
+    <section class="card">
+      <div class="title">Pi Settings (Persisted Locally)</div>
+      <label class="chk">
+        <input id="chkAutoBoot" type="checkbox" onchange="savePatch({auto_start_on_boot:this.checked})" />
+        Auto-start sorting on Pi boot
+      </label>
+      <label class="chk">
+        <input id="chkBeltInv" type="checkbox" onchange="savePatch({belt_invert:this.checked})" />
+        Invert conveyor belt direction
+      </label>
+
+      <div class="row">
+        <span class="title">Conveyor Belt</span>
+        <span id="hzLabel" style="font-family:monospace;font-size:12px">800 Hz</span>
+      </div>
+      <input id="hzSlider" type="range" min="100" max="3000" step="50" value="800"
+             oninput="document.getElementById('hzLabel').textContent=this.value+' Hz'"
+             onchange="savePatch({belt_speed_hz:Number(this.value)})" />
+      <div class="row">
+        <button class="btn" onclick="setBelt(true,1)">Forward</button>
+        <button class="btn" onclick="setBelt(false,1)">Stop</button>
+        <button class="btn" onclick="setBelt(true,-1)">Reverse</button>
+      </div>
+
+      <div class="title" style="margin-top:4px">1-Click Color Calibration (Center Bottle in ROI)</div>
+      <div class="row">
+        <button class="btn" onclick="sampleColor('red')">Sample Red</button>
+        <button class="btn" onclick="sampleColor('blue')">Sample Blue</button>
+        <button class="btn" onclick="sampleColor('yellow')">Sample Yellow</button>
+        <button class="btn" onclick="api('/automation/reset-colors','POST')">Reset HSV</button>
+      </div>
+
+      <div class="title" style="margin-top:4px">Test Sorting Gates</div>
+      <div class="row">
+        <button class="btn" onclick="pulseGate('red')">Test Red</button>
+        <button class="btn" onclick="pulseGate('blue')">Test Blue</button>
+        <button class="btn" onclick="pulseGate('yellow')">Test Yellow</button>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let camOn = false;
+    let lastState = null;
+
+    async function api(url, method='GET', body=null) {
+      const errBox = document.getElementById('errBox');
+      errBox.textContent = '';
+      try {
+        const res = await fetch(url, {
+          method,
+          headers: body ? {'Content-Type':'application/json'} : {},
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          errBox.textContent = data.detail || ('Error ' + res.status);
+          return null;
+        }
+        if (data.config) render(data);
+        else if (data.state) render(data.state);
+        return data;
+      } catch (e) {
+        errBox.textContent = String(e);
+        return null;
+      }
+    }
+
+    function savePatch(patch) { return api('/automation/config', 'PUT', patch); }
+    function setBelt(running, direction) {
+      const hz = Number(document.getElementById('hzSlider').value);
+      return api('/automation/belt', 'POST', { running, speed_hz: hz, direction });
+    }
+    function sampleColor(color) { return api('/automation/calibrate-color/' + color, 'POST'); }
+    async function pulseGate(color) {
+      const g = lastState?.config?.gates?.[color] || { open_angle: 65, closed_angle: 0 };
+      await api('/automation/gate', 'POST', { color, angle: g.open_angle });
+      setTimeout(() => api('/automation/gate', 'POST', { color, angle: g.closed_angle }), 900);
+    }
+
+    function toggleCam() {
+      camOn = !camOn;
+      const img = document.getElementById('camImg');
+      const ph = document.getElementById('camPlaceholder');
+      const btn = document.getElementById('btnCam');
+      if (camOn) {
+        img.src = '/camera/mjpeg?annotated=1&t=' + Date.now();
+        img.style.display = 'block';
+        ph.style.display = 'none';
+        btn.textContent = 'Hide camera';
+        btn.classList.add('active');
+      } else {
+        img.src = '';
+        img.style.display = 'none';
+        ph.style.display = 'inline';
+        btn.textContent = 'Show camera';
+        btn.classList.remove('active');
+      }
+    }
+
+    function render(s) {
+      lastState = s;
+      const pill = document.getElementById('statusPill');
+      pill.textContent = s.running ? 'RUNNING ON PI' : 'IDLE';
+      pill.className = 'pill' + (s.running ? ' run' : '');
+      document.getElementById('btnStart').style.display = s.running ? 'none' : 'inline-block';
+      document.getElementById('btnStop').style.display = s.running ? 'inline-block' : 'none';
+      document.getElementById('phase').textContent = s.phase || 'Idle';
+      document.getElementById('cvFlag').textContent = s.opencv_available ? 'Ready' : 'Missing (run install_pi.sh)';
+      document.getElementById('cntRed').textContent = s.counts?.red ?? 0;
+      document.getElementById('cntBlue').textContent = s.counts?.blue ?? 0;
+      document.getElementById('cntYellow').textContent = s.counts?.yellow ?? 0;
+      document.getElementById('chkAutoBoot').checked = !!s.config?.auto_start_on_boot;
+      document.getElementById('chkBeltInv').checked = !!s.belt_invert;
+      const hz = s.config?.belt_speed_hz ?? 800;
+      document.getElementById('hzSlider').value = hz;
+      document.getElementById('hzLabel').textContent = hz + ' Hz';
+    }
+
+    async function poll() {
+      const s = await api('/automation/state');
+      if (s) render(s);
+    }
+    poll();
+    setInterval(poll, 1000);
+  </script>
+</body>
+</html>

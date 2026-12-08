@@ -9,9 +9,9 @@ echo "  Robotic Arm Edge Node — Raspberry Pi 3B+ Installer"
 echo "========================================================"
 echo
 
-echo "[1/3] Installing system packages (pigpio, picamera2, python3-venv)..."
+echo "[1/3] Installing system packages (pigpio, picamera2, opencv, python3-venv)..."
 sudo apt-get update
-sudo apt-get install -y pigpio python3-pigpio python3-venv python3-pil
+sudo apt-get install -y pigpio python3-pigpio python3-venv python3-pil python3-opencv
 # Install Picamera2 if available on this Raspberry Pi OS release
 sudo apt-get install -y python3-picamera2 || echo "[WARN] python3-picamera2 not available; install opencv-python-headless for USB webcam."
 

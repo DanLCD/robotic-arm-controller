@@ -243,6 +243,18 @@ class PiEdgeDriver(ArmDriver):
         self._ws: ClientConnection | None = None
         self._reader_task: asyncio.Task[None] | None = None
         self._send_lock = asyncio.Lock()
+        self._on_bottle_detected = None
+
+    @property
+    def supports_edge_automation(self) -> bool:
+        return True
+
+    @property
+    def edge_dashboard_url(self) -> str | None:
+        return f"{self._http_base}/"
+
+    def set_bottle_detected_callback(self, callback: Any) -> None:
+        self._on_bottle_detected = callback
 
     async def connect(self) -> None:
         if self._ws is not None and self._state != "DISCONNECTED":
@@ -340,6 +352,40 @@ class PiEdgeDriver(ArmDriver):
         }
         await self._send_json({"type": "set_gate_config", "gates": serialized})
 
+    async def sync_belt_invert(self, inverted: bool) -> None:
+        if self._ws is None or self._state == "DISCONNECTED":
+            return
+        await self._send_json({"type": "set_belt_invert", "inverted": bool(inverted)})
+
+    async def _edge_http(
+        self, method: str, path: str, payload: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        url = f"{self._http_base}{path}"
+        async with httpx.AsyncClient(timeout=httpx.Timeout(connect=2.0, read=3.0, write=2.0, pool=2.0)) as client:
+            resp = await client.request(method, url, json=payload)
+            if resp.status_code >= 400:
+                try:
+                    detail = resp.json().get("detail", resp.text)
+                except Exception:
+                    detail = resp.text
+                raise RuntimeError(f"Raspberry Pi error ({resp.status_code}): {detail}")
+            return resp.json()
+
+    async def sync_edge_automation_config(self, cfg: dict[str, Any]) -> dict[str, Any] | None:
+        return await self._edge_http("PUT", "/automation/config", cfg)
+
+    async def start_edge_automation(self, mode: str) -> dict[str, Any]:
+        return await self._edge_http("POST", "/automation/start", {"mode": mode})
+
+    async def stop_edge_automation(self) -> dict[str, Any] | None:
+        return await self._edge_http("POST", "/automation/stop")
+
+    async def reset_edge_automation_counts(self) -> dict[str, Any] | None:
+        return await self._edge_http("POST", "/automation/reset-counts")
+
+    async def get_edge_automation_state(self) -> dict[str, Any] | None:
+        return await self._edge_http("GET", "/automation/state")
+
     async def estop(self) -> None:
         self._state = "ESTOPPED"
         self._targets = list(self._angles)
@@ -390,6 +436,10 @@ class PiEdgeDriver(ArmDriver):
                     if state_str in ("READY", "MOVING", "ESTOPPED"):
                         self._state = state_str
                     self.camera.set_available(bool(data.get("camera_available", False)))
+                elif data.get("type") == "bottle_detected":
+                    color = data.get("color")
+                    if color in ("red", "blue", "yellow") and self._on_bottle_detected is not None:
+                        asyncio.create_task(self._on_bottle_detected(color))
         except asyncio.CancelledError:
             raise
         except Exception as exc:

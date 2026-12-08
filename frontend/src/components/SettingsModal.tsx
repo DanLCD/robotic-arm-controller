@@ -9,6 +9,7 @@ interface SystemSettings {
   joints: JointConfig[];
   gates: Record<BottleColor, GateTimingConfig>;
   belt_speed_hz: number;
+  belt_invert: boolean;
 }
 
 interface SettingsModalProps {
@@ -449,6 +450,20 @@ export function SettingsModal({
                   }}
                   className="arm-slider w-full"
                 />
+                <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-[#a1a1a6]">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(draft.belt_invert)}
+                    onChange={(e) => {
+                      setDirty(true);
+                      setDraft((prev) =>
+                        prev ? { ...prev, belt_invert: e.target.checked } : prev
+                      );
+                    }}
+                    className="h-3.5 w-3.5 rounded accent-[#e5a93c]"
+                  />
+                  Invert conveyor belt direction (flip Forward / Reverse on TB6600 DIR pin)
+                </label>
               </section>
             </>
           )}

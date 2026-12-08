@@ -72,6 +72,39 @@ class ArmDriver(ABC):
         """Optional hook to persist gate closed_angle defaults on edge hardware."""
         return None
 
+    async def sync_belt_invert(self, inverted: bool) -> None:
+        """Optional hook to persist conveyor belt direction inversion on edge hardware."""
+        return None
+
+    @property
+    def supports_edge_automation(self) -> bool:
+        """Return True if this driver can run autonomous sorting/classification on the Pi."""
+        return False
+
+    @property
+    def edge_dashboard_url(self) -> str | None:
+        """Return the standalone Pi web dashboard URL if available."""
+        return None
+
+    def set_bottle_detected_callback(self, callback: Any) -> None:
+        """Register an async callback(color) invoked when edge vision confirms a bottle."""
+        return None
+
+    async def sync_edge_automation_config(self, cfg: dict[str, Any]) -> dict[str, Any] | None:
+        return None
+
+    async def start_edge_automation(self, mode: str) -> dict[str, Any]:
+        raise NotImplementedError(f"Driver '{self.driver_type}' does not support on-Pi automation")
+
+    async def stop_edge_automation(self) -> dict[str, Any] | None:
+        return None
+
+    async def reset_edge_automation_counts(self) -> dict[str, Any] | None:
+        return None
+
+    async def get_edge_automation_state(self) -> dict[str, Any] | None:
+        return None
+
 
 class CameraStreamProvider(ABC):
     """Abstract interface for future Raspberry Pi camera video streaming."""

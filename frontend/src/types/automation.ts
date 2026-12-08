@@ -19,6 +19,9 @@ export interface ArmPickPoses {
 
 export interface AutomationConfig {
   mode: AutomationMode;
+  run_on_pi?: boolean;
+  auto_start_on_pi_boot?: boolean;
+  belt_invert?: boolean;
   belt_speed_hz: number;
   roi: number[];
   min_area_pct: number;
@@ -42,5 +45,8 @@ export interface AutomationState {
   belt_speed_hz: number;
   belt_direction: number;
   gates: Record<BottleColor, number>;
+  edge_supported?: boolean;
+  edge_online?: boolean;
+  edge_dashboard_url?: string | null;
   config: AutomationConfig;
 }

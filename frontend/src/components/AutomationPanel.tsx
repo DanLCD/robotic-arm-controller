@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Pipette, Play, RotateCcw, Square } from 'lucide-react';
+import { Cpu, ExternalLink, Pipette, Play, RotateCcw, Square } from 'lucide-react';
 import type {
   ArmPickPoses,
   AutomationConfig,
@@ -159,6 +159,80 @@ export function AutomationPanel({
         >
           Robotic arm
         </button>
+      </div>
+
+      {/* Classification Execution Host: PC vs On-Pi Autonomous */}
+      <div className="rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] p-2.5 space-y-2">
+        <div className="flex items-center justify-between text-xs">
+          <span className="inline-flex items-center gap-1.5 text-[#a1a1a6]">
+            <Cpu size={13} strokeWidth={1.5} className="text-[#85858b]" />
+            Vision host
+          </span>
+          {cfg.run_on_pi && state.edge_dashboard_url && (
+            <a
+              href={state.edge_dashboard_url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 font-mono text-[11px] text-[#e5a93c] hover:underline"
+              title="Open standalone Raspberry Pi dashboard (works without PC)"
+            >
+              Pi UI
+              <ExternalLink size={11} strokeWidth={1.5} />
+            </a>
+          )}
+        </div>
+        <div className="flex h-7 items-center rounded-md border border-[rgba(237,237,237,0.08)] bg-[#19191b] p-0.5">
+          <button
+            type="button"
+            disabled={state.running}
+            onClick={() => saveConfig({ ...cfg, run_on_pi: false })}
+            className={`flex-1 h-6 rounded-[4px] text-xs font-medium transition-colors duration-150 disabled:opacity-50 ${
+              !cfg.run_on_pi
+                ? 'bg-[#232325] text-[#ededed]'
+                : 'text-[#85858b] hover:text-[#ededed]'
+            }`}
+          >
+            PC
+          </button>
+          <button
+            type="button"
+            disabled={state.running || !state.edge_supported}
+            title={
+              state.edge_supported
+                ? 'Run color classification & sorting locally on Raspberry Pi (survives Ethernet disconnects)'
+                : 'Connect Raspberry Pi (Wi-Fi) or Mega + Pi (Wi-Fi) to enable On-Pi mode'
+            }
+            onClick={() => saveConfig({ ...cfg, run_on_pi: true })}
+            className={`flex-1 h-6 rounded-[4px] text-xs font-medium transition-colors duration-150 disabled:opacity-40 ${
+              cfg.run_on_pi
+                ? 'bg-[#232325] text-[#4cc38a]'
+                : 'text-[#85858b] hover:text-[#ededed]'
+            }`}
+          >
+            On-Pi (Autonomous)
+          </button>
+        </div>
+        {cfg.run_on_pi && (
+          <div className="space-y-1.5 pt-0.5">
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-[#a1a1a6]">
+              <input
+                type="checkbox"
+                checked={Boolean(cfg.auto_start_on_pi_boot)}
+                disabled={busy}
+                onChange={(e) =>
+                  saveConfig({ ...cfg, auto_start_on_pi_boot: e.target.checked })
+                }
+                className="h-3.5 w-3.5 rounded accent-[#e5a93c]"
+              />
+              Auto-start sorting on Pi boot
+            </label>
+            {state.running && state.edge_online === false && (
+              <div className="rounded bg-[#e5a93c]/15 px-2 py-1 text-[11px] text-[#e5a93c]">
+                Pi unreachable over network — sorting continues autonomously on Pi
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Start / Stop + Live Phase & Counters */}
