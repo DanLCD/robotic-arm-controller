@@ -4,10 +4,6 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(git -C "$DIR" rev-parse --show-toplevel 2>/dev/null || echo "$DIR")"
 RUN_USER="${SUDO_USER:-$USER}"
-CAMERA_ONLY_ENV=""
-if [ "${1:-}" = "--camera-only" ]; then
-  CAMERA_ONLY_ENV="Environment=CAMERA_ONLY=1"
-fi
 
 if [ ! -x "$DIR/.venv/bin/uvicorn" ]; then
   echo "[ERROR] Virtual environment not found at $DIR/.venv. Run ./install_pi.sh first."
@@ -33,7 +29,6 @@ Type=simple
 User=$RUN_USER
 WorkingDirectory=$DIR
 Environment=PYTHONUNBUFFERED=1
-$CAMERA_ONLY_ENV
 # Best-effort git pull on boot (10s timeout; '-' allows booting offline over Bluetooth)
 ExecStartPre=-/usr/bin/timeout 10 /usr/bin/git -C $REPO_DIR pull --ff-only
 ExecStart=$DIR/.venv/bin/uvicorn server:app --host 0.0.0.0 --port 8001

@@ -20,11 +20,7 @@ from servo_controller import PiServoController
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
-CAMERA_ONLY = os.environ.get("CAMERA_ONLY", "0") == "1"
-
-controller = PiServoController(
-    enabled=(not CAMERA_ONLY) and (os.environ.get("ARM_SERVOS_ENABLED", "1") != "0")
-)
+controller = PiServoController(enabled=os.environ.get("ARM_SERVOS_ENABLED", "1") != "0")
 conveyor = PiConveyorController()
 camera = PiCameraStreamer()
 bt_server = PiBluetoothServer(controller, camera, conveyor)
@@ -51,18 +47,12 @@ async def _broadcast_loop() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     global _broadcast_task
-    if CAMERA_ONLY:
-        logger.info("Starting Raspberry Pi in minimal CAMERA_ONLY mode (zero pigpio/actuator load).")
-        camera.start()
-        if os.environ.get("ARM_BT_ENABLED", "0") == "1":
-            bt_server.start()
-    else:
-        await controller.start()
-        conveyor.start()
-        camera.start()
-        if os.environ.get("ARM_BT_ENABLED", "1") != "0":
-            bt_server.start()
-        _broadcast_task = asyncio.create_task(_broadcast_loop())
+    await controller.start()
+    conveyor.start()
+    camera.start()
+    if os.environ.get("ARM_BT_ENABLED", "1") != "0":
+        bt_server.start()
+    _broadcast_task = asyncio.create_task(_broadcast_loop())
     try:
         yield
     finally:
@@ -74,9 +64,8 @@ async def lifespan(_app: FastAPI):
                 pass
         bt_server.stop()
         camera.stop()
-        if not CAMERA_ONLY:
-            conveyor.stop()
-            await controller.stop()
+        conveyor.stop()
+        await controller.stop()
 
 
 app = FastAPI(title="Robotic Arm — Raspberry Pi 3B+ Edge Node", lifespan=lifespan)
@@ -86,9 +75,8 @@ app = FastAPI(title="Robotic Arm — Raspberry Pi 3B+ Edge Node", lifespan=lifes
 async def health() -> dict:
     return {
         "status": "ok",
-        "mode": "camera_only" if CAMERA_ONLY else "full",
-        "hardware": "camera_only" if CAMERA_ONLY else controller.hardware_mode,
-        "arm_pwm_enabled": False if CAMERA_ONLY else controller.pwm_enabled,
+        "hardware": controller.hardware_mode,
+        "arm_pwm_enabled": controller.pwm_enabled,
         "camera_available": camera.is_available,
         "camera_backend": camera.backend_name,
         "bluetooth_listening": bt_server.is_available,
