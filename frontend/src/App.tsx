@@ -147,35 +147,36 @@ export function App() {
                   onSpatialSolve={handleSpatialSolve}
                 />
               </div>
-            ) : automationMode === 'arm_pick' ? (
+            ) : (
               <>
-                <div className="min-h-0 w-full lg:w-[40%]">
-                  <Arm3DViewport
-                    joints={joints}
-                    angles={viewportAngles}
-                    state={armState}
-                    controlMode={controlMode}
-                    locked={locked}
-                    liveSync={liveSync}
-                    onLiveSyncChange={setLiveSync}
-                    onSendPose={() => sendJoints(targetAngles, speedDps)}
-                    onSpatialSolve={handleSpatialSolve}
-                  />
-                </div>
-                <div className="min-h-0 w-full lg:w-[60%]">
+                {automationMode === 'arm_pick' && (
+                  <div className="min-h-0 w-full lg:w-[40%]">
+                    <Arm3DViewport
+                      joints={joints}
+                      angles={viewportAngles}
+                      state={armState}
+                      controlMode={controlMode}
+                      locked={locked}
+                      liveSync={liveSync}
+                      onLiveSyncChange={setLiveSync}
+                      onSendPose={() => sendJoints(targetAngles, speedDps)}
+                      onSpatialSolve={handleSpatialSolve}
+                    />
+                  </div>
+                )}
+                <div
+                  className={
+                    automationMode === 'arm_pick'
+                      ? 'min-h-0 w-full lg:w-[60%]'
+                      : 'flex-1 min-h-0'
+                  }
+                >
                   <EmbeddedCameraView
                     available={!colorModalOpen && (telemetry?.camera_available ?? false)}
                     streamUrl={!colorModalOpen && telemetry?.camera_available ? '/api/camera/stream' : null}
                   />
                 </div>
               </>
-            ) : (
-              <div className="flex-1 min-h-0">
-                <EmbeddedCameraView
-                  available={!colorModalOpen && (telemetry?.camera_available ?? false)}
-                  streamUrl={!colorModalOpen && telemetry?.camera_available ? '/api/camera/stream' : null}
-                />
-              </div>
             )}
           </div>
 

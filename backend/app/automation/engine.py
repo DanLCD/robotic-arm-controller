@@ -86,6 +86,10 @@ class AutomationEngine:
         if cam is None or not cam.is_available():
             raise RuntimeError("Camera is offline; connect Raspberry Pi camera first")
 
+        cached = cam.get_latest_frame()
+        if cached is not None:
+            return cached
+
         stream = cam.stream_mjpeg()
         buf = b""
         deadline = asyncio.get_running_loop().time() + timeout_s

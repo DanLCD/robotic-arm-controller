@@ -121,7 +121,6 @@ export function EmbeddedCameraView({
         {available && cacheBustedUrl ? (
           <img
             ref={imgRef}
-            key={streamNonce}
             src={cacheBustedUrl}
             onLoad={() => setReconnecting(false)}
             onError={handleStreamError}
@@ -434,7 +433,6 @@ export function CameraPanel({ open, available, streamUrl, onClose }: CameraPanel
         {available && cacheBustedUrl ? (
           <img
             ref={imgRef}
-            key={streamNonce}
             src={cacheBustedUrl}
             onLoad={() => setReconnecting(false)}
             onError={handleStreamError}

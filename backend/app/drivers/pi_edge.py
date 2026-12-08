@@ -41,14 +41,36 @@ def normalize_pi_urls(raw_url: str) -> tuple[str, str]:
 
 
 class PiCameraStreamProvider(CameraStreamProvider):
-    """Proxies the Raspberry Pi edge node's live MJPEG stream through FastAPI."""
+    """Shared fan-out hub for the Raspberry Pi edge node's live MJPEG stream.
 
-    def __init__(self, http_base: str | None = None) -> None:
+    Maintains at most ONE upstream HTTP connection to the Pi regardless of how
+    many browser views or automation loops subscribe, caches the latest JPEG
+    frame for instant first-frame delivery, and keeps the upstream warm for a
+    short grace period so switching views/modals is seamless.
+    """
+
+    def __init__(
+        self,
+        http_base: str | None = None,
+        *,
+        idle_grace_s: float = 3.0,
+    ) -> None:
         self._http_base = http_base.rstrip("/") if http_base else None
+        self._idle_grace_s = idle_grace_s
         self._available = False
+        self._latest_frame: bytes | None = None
+        self._frame_seq: int = 0
+        self._frame_event = asyncio.Event()
+        self._active_viewers: int = 0
+        self._upstream_task: asyncio.Task[None] | None = None
+        self._idle_close_task: asyncio.Task[None] | None = None
 
     def set_available(self, available: bool) -> None:
         self._available = available
+        if not available:
+            self._latest_frame = None
+            self._frame_event.set()
+            self._stop_upstream_now()
 
     def is_available(self) -> bool:
         return bool(self._http_base) and self._available
@@ -58,24 +80,129 @@ class PiCameraStreamProvider(CameraStreamProvider):
             return None
         return "/api/camera/stream"
 
+    def get_latest_frame(self) -> bytes | None:
+        return self._latest_frame if self.is_available() else None
+
+    def _cancel_idle_close(self) -> None:
+        if self._idle_close_task is not None:
+            self._idle_close_task.cancel()
+            self._idle_close_task = None
+
+    def _stop_upstream_now(self) -> None:
+        self._cancel_idle_close()
+        if self._upstream_task is not None:
+            self._upstream_task.cancel()
+            self._upstream_task = None
+
+    async def close(self) -> None:
+        self._cancel_idle_close()
+        task = self._upstream_task
+        self._upstream_task = None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        self._latest_frame = None
+        self._available = False
+
+    def _ensure_upstream_started(self) -> None:
+        self._cancel_idle_close()
+        if self._upstream_task is None or self._upstream_task.done():
+            self._upstream_task = asyncio.create_task(self._upstream_reader_loop())
+
+    def _schedule_idle_close(self) -> None:
+        self._cancel_idle_close()
+
+        async def _delayed_stop() -> None:
+            try:
+                await asyncio.sleep(self._idle_grace_s)
+                if self._active_viewers == 0 and self._upstream_task is not None:
+                    self._upstream_task.cancel()
+                    self._upstream_task = None
+            except asyncio.CancelledError:
+                return
+
+        self._idle_close_task = asyncio.create_task(_delayed_stop())
+
+    async def _iter_upstream_bytes(self) -> AsyncIterator[bytes]:
+        if not self._http_base:
+            return
+        upstream = f"{self._http_base}/camera/mjpeg"
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=5.0, read=15.0, write=5.0, pool=5.0)
+        ) as client:
+            async with client.stream("GET", upstream) as response:
+                response.raise_for_status()
+                async for chunk in response.aiter_bytes(chunk_size=4096):
+                    if chunk:
+                        yield chunk
+
+    async def _upstream_reader_loop(self) -> None:
+        while self._available and (self._active_viewers > 0 or self._idle_close_task is not None):
+            buf = b""
+            try:
+                async for chunk in self._iter_upstream_bytes():
+                    buf += chunk
+                    while True:
+                        soi = buf.find(b"\xff\xd8")
+                        if soi == -1:
+                            buf = b""
+                            break
+                        eoi = buf.find(b"\xff\xd9", soi + 2)
+                        if eoi == -1:
+                            buf = buf[soi:]
+                            break
+                        self._latest_frame = buf[soi : eoi + 2]
+                        buf = buf[eoi + 2 :]
+                        self._frame_seq += 1
+                        self._frame_event.set()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("Upstream Pi MJPEG stream error (%s): %s", self._http_base, exc)
+                if self._available and self._active_viewers > 0:
+                    await asyncio.sleep(0.5)
+                else:
+                    break
+
+    @staticmethod
+    def _wrap_mjpeg_frame(frame: bytes) -> bytes:
+        return (
+            b"--frame\r\n"
+            b"Content-Type: image/jpeg\r\n"
+            + f"Content-Length: {len(frame)}\r\n\r\n".encode("ascii")
+            + frame
+            + b"\r\n"
+        )
+
     async def stream_mjpeg(self) -> AsyncIterator[bytes]:
         if not self._http_base:
             raise RuntimeError("Raspberry Pi camera URL is not configured")
-        upstream = f"{self._http_base}/camera/mjpeg"
+
+        self._active_viewers += 1
+        self._ensure_upstream_started()
+        last_seq = -1
         try:
-            async with httpx.AsyncClient(
-                timeout=httpx.Timeout(connect=5.0, read=15.0, write=5.0, pool=5.0)
-            ) as client:
-                async with client.stream("GET", upstream) as response:
-                    response.raise_for_status()
-                    async for chunk in response.aiter_bytes(chunk_size=16384):
-                        if chunk:
-                            yield chunk
+            while self._available:
+                if self._latest_frame is not None and self._frame_seq != last_seq:
+                    last_seq = self._frame_seq
+                    yield self._wrap_mjpeg_frame(self._latest_frame)
+                self._frame_event.clear()
+                # Re-check after clearing in case a frame arrived concurrently
+                if self._latest_frame is not None and self._frame_seq != last_seq:
+                    continue
+                try:
+                    await asyncio.wait_for(self._frame_event.wait(), timeout=0.5)
+                except TimeoutError:
+                    pass
         except (asyncio.CancelledError, GeneratorExit):
             return
-        except httpx.HTTPError as exc:
-            logger.debug("Upstream Pi MJPEG stream closed (%s): %s", upstream, exc)
-            return
+        finally:
+            self._active_viewers = max(0, self._active_viewers - 1)
+            if self._active_viewers == 0:
+                self._schedule_idle_close()
 
 
 class PiEdgeDriver(ArmDriver):
@@ -144,7 +271,7 @@ class PiEdgeDriver(ArmDriver):
             except Exception:
                 pass
         self._state = "DISCONNECTED"
-        self.camera.set_available(False)
+        await self.camera.close()
 
     async def _send_json(self, payload: dict[str, Any]) -> None:
         if self._ws is None or self._state == "DISCONNECTED":

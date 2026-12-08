@@ -91,12 +91,13 @@ export function ColorCalibrationModal({
     };
   }, [open, bumpStream]);
 
-  // Refresh preview stream when switching view mode or active mask color
+  // Only refresh preview stream when the actual stream URL parameters change
+  const maskParam = viewMode === 'mask' ? activeColor : '';
   useEffect(() => {
     if (open) {
       bumpStream();
     }
-  }, [open, viewMode, activeColor, bumpStream]);
+  }, [open, viewMode, maskParam, bumpStream]);
 
   if (!open) return null;
 
@@ -299,7 +300,6 @@ export function ColorCalibrationModal({
               {cameraAvailable && previewUrl ? (
                 <img
                   ref={imgRef}
-                  key={streamNonce}
                   src={previewUrl}
                   alt="Color calibration live preview"
                   className="h-full max-h-[420px] w-full rounded object-contain"

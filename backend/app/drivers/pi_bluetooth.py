@@ -70,18 +70,29 @@ class PiBluetoothCameraProvider(CameraStreamProvider):
     all viewers close, keeping Bluetooth bandwidth low and stable during normal control.
     """
 
-    def __init__(self, on_stream_toggle=None) -> None:
+    def __init__(self, on_stream_toggle=None, *, idle_grace_s: float = 3.0) -> None:
         self._available = False
         self._latest_frame: bytes | None = None
         self._frame_seq = 0
         self._frame_event = asyncio.Event()
         self._active_viewers = 0
         self._on_stream_toggle = on_stream_toggle
+        self._idle_grace_s = idle_grace_s
+        self._stream_active = False
+        self._idle_stop_task: asyncio.Task[None] | None = None
+
+    def _cancel_idle_stop(self) -> None:
+        if self._idle_stop_task is not None:
+            self._idle_stop_task.cancel()
+            self._idle_stop_task = None
 
     def set_available(self, available: bool) -> None:
         self._available = available
         if not available:
+            self._cancel_idle_stop()
+            self._stream_active = False
             self._latest_frame = None
+            self._frame_event.set()
 
     def push_frame(self, jpeg_bytes: bytes) -> None:
         self._latest_frame = jpeg_bytes
@@ -97,9 +108,14 @@ class PiBluetoothCameraProvider(CameraStreamProvider):
             return None
         return "/api/camera/stream"
 
+    def get_latest_frame(self) -> bytes | None:
+        return self._latest_frame if self._available else None
+
     async def stream_mjpeg(self) -> AsyncIterator[bytes]:
         self._active_viewers += 1
-        if self._active_viewers == 1 and self._on_stream_toggle is not None:
+        self._cancel_idle_stop()
+        if not self._stream_active and self._on_stream_toggle is not None:
+            self._stream_active = True
             await self._on_stream_toggle(True)
 
         last_seq = -1
@@ -116,6 +132,8 @@ class PiBluetoothCameraProvider(CameraStreamProvider):
                         + b"\r\n"
                     )
                 self._frame_event.clear()
+                if self._latest_frame is not None and self._frame_seq != last_seq:
+                    continue
                 try:
                     await asyncio.wait_for(self._frame_event.wait(), timeout=0.5)
                 except TimeoutError:
@@ -124,11 +142,19 @@ class PiBluetoothCameraProvider(CameraStreamProvider):
             return
         finally:
             self._active_viewers = max(0, self._active_viewers - 1)
-            if self._active_viewers == 0 and self._on_stream_toggle is not None:
-                try:
-                    await self._on_stream_toggle(False)
-                except Exception:
-                    pass
+            if self._active_viewers == 0 and self._stream_active and self._on_stream_toggle is not None:
+                self._cancel_idle_stop()
+
+                async def _delayed_stop() -> None:
+                    try:
+                        await asyncio.sleep(self._idle_grace_s)
+                        if self._active_viewers == 0 and self._stream_active:
+                            self._stream_active = False
+                            await self._on_stream_toggle(False)
+                    except (asyncio.CancelledError, Exception):
+                        return
+
+                self._idle_stop_task = asyncio.create_task(_delayed_stop())
 
 
 class PiBluetoothDriver(ArmDriver):
