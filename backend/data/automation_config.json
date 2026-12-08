@@ -1,6 +1,7 @@
 {
   "mode": "sorting",
   "belt_speed_hz": 800,
+  "belt_invert": false,
   "roi": [
     0.25,
     0.2,

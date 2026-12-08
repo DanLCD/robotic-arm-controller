@@ -20,6 +20,7 @@ export interface ArmPickPoses {
 export interface AutomationConfig {
   mode: AutomationMode;
   belt_speed_hz: number;
+  belt_invert?: boolean;
   roi: number[];
   min_area_pct: number;
   confirm_frames: number;

@@ -243,6 +243,7 @@ class SystemSettingsPayload(BaseModel):
     joints: list[JointConfig]
     gates: dict[BottleColor, GateTimingConfig]
     belt_speed_hz: int
+    belt_invert: bool = False
 
 
 @app.get("/api/settings")
@@ -251,6 +252,7 @@ async def get_system_settings() -> dict[str, Any]:
         "joints": [j.model_dump() for j in DEFAULT_JOINTS],
         "gates": {k: v.model_dump() for k, v in automation.config.gates.items()},
         "belt_speed_hz": automation.config.belt_speed_hz,
+        "belt_invert": automation.config.belt_invert,
     }
 
 
@@ -268,6 +270,7 @@ async def update_system_settings(payload: SystemSettingsPayload) -> dict[str, An
             "joints": [j.model_copy() for j in DEFAULT_JOINTS],
             "gates": payload.gates,
             "belt_speed_hz": payload.belt_speed_hz,
+            "belt_invert": payload.belt_invert,
         }
     )
     automation.update_config(updated_cfg)
@@ -297,6 +300,7 @@ async def reset_system_settings() -> dict[str, Any]:
             "joints": [j.model_copy() for j in DEFAULT_JOINTS],
             "gates": defaults.gates,
             "belt_speed_hz": defaults.belt_speed_hz,
+            "belt_invert": defaults.belt_invert,
         }
     )
     automation.update_config(updated_cfg)

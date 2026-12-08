@@ -172,9 +172,21 @@ def test_settings_api_updates_limits_home_inversion_gates_and_belt() -> None:
         assert saved["gates"]["red"]["open_angle"] == 85.0
         assert saved["gates"]["red"]["closed_angle"] == 5.0
 
-        # Starting automation must use the saved custom closed_angle (5.0°), not default 0.0°
+        # Enable Reverse default belt direction and verify Automation starts in Reverse (-1)
+        rev_payload = {
+            "joints": [dict(j) for j in saved["joints"]],
+            "gates": saved["gates"],
+            "belt_speed_hz": saved["belt_speed_hz"],
+            "belt_invert": True,
+        }
+        rev_res = client.put("/api/settings", json=rev_payload)
+        assert rev_res.status_code == 200
+        assert rev_res.json()["belt_invert"] is True
+
+        # Starting automation must use the saved custom closed_angle (5.0°) and Reverse (-1)
         start_state = client.post("/api/automation/start").json()
         assert start_state["gates"]["red"] == 5.0
+        assert start_state["belt_direction"] == -1
         assert start_state["config"]["gates"]["red"]["open_angle"] == 85.0
         client.post("/api/automation/stop")
 
@@ -199,3 +211,4 @@ def test_settings_api_updates_limits_home_inversion_gates_and_belt() -> None:
         assert reset_data["joints"][1]["min_angle"] == 0.0
         assert reset_data["joints"][1]["inverted"] is True
         assert reset_data["belt_speed_hz"] == 800
+        assert reset_data["belt_invert"] is False

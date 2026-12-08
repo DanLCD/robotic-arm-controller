@@ -9,6 +9,7 @@ interface SystemSettings {
   joints: JointConfig[];
   gates: Record<BottleColor, GateTimingConfig>;
   belt_speed_hz: number;
+  belt_invert: boolean;
 }
 
 interface SettingsModalProps {
@@ -449,6 +450,42 @@ export function SettingsModal({
                   }}
                   className="arm-slider w-full"
                 />
+                <div className="mt-3 flex items-center justify-between gap-2 text-xs">
+                  <div>
+                    <div className="font-medium text-[#ededed]">Automation belt direction</div>
+                    <div className="text-[#85858b]">Default direction when Automation is running</div>
+                  </div>
+                  <div className="flex h-7 items-center rounded-md border border-[rgba(237,237,237,0.08)] bg-[#19191b] p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDirty(true);
+                        setDraft((prev) => (prev ? { ...prev, belt_invert: false } : prev));
+                      }}
+                      className={`h-6 rounded-[4px] px-2.5 text-xs font-medium transition-colors duration-150 ${
+                        !draft.belt_invert
+                          ? 'bg-[#232325] text-[#ededed]'
+                          : 'text-[#85858b] hover:text-[#ededed]'
+                      }`}
+                    >
+                      Forward
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDirty(true);
+                        setDraft((prev) => (prev ? { ...prev, belt_invert: true } : prev));
+                      }}
+                      className={`h-6 rounded-[4px] px-2.5 text-xs font-medium transition-colors duration-150 ${
+                        draft.belt_invert
+                          ? 'bg-[#232325] text-[#e5a93c]'
+                          : 'text-[#85858b] hover:text-[#ededed]'
+                      }`}
+                    >
+                      Reverse
+                    </button>
+                  </div>
+                </div>
               </section>
             </>
           )}

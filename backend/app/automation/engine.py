@@ -159,6 +159,10 @@ class AutomationEngine:
     def reset_counts(self) -> None:
         self.counts = {"red": 0, "blue": 0, "yellow": 0}
 
+    @property
+    def default_belt_direction(self) -> int:
+        return -1 if self.config.belt_invert else 1
+
     async def set_belt(
         self, running: bool, speed_hz: int | None = None, direction: int = 1
     ) -> None:
@@ -186,7 +190,7 @@ class AutomationEngine:
         for color in ("red", "blue", "yellow"):
             await self.set_gate(color, self.config.gates[color].closed_angle)
 
-        await self.set_belt(True, self.config.belt_speed_hz, 1)
+        await self.set_belt(True, self.config.belt_speed_hz, self.default_belt_direction)
         self._vision_task = asyncio.create_task(self._vision_loop())
 
     async def stop(self) -> None:
@@ -209,7 +213,7 @@ class AutomationEngine:
             self._active_tasks.clear()
 
         try:
-            await self.set_belt(False, self.config.belt_speed_hz, 1)
+            await self.set_belt(False, self.config.belt_speed_hz, self.default_belt_direction)
         except Exception:
             pass
         for color in ("red", "blue", "yellow"):
@@ -282,7 +286,7 @@ class AutomationEngine:
             if not self.running:
                 return
 
-            await self.set_belt(False, self.config.belt_speed_hz, 1)
+            await self.set_belt(False, self.config.belt_speed_hz, self.default_belt_direction)
 
             self.phase = f"Picking {color}"
             await self._move_and_wait([*poses.pick_approach[:5], release])
@@ -309,7 +313,7 @@ class AutomationEngine:
             if self.running:
                 self.detector.reset()
                 self.phase = "Scanning"
-                await self.set_belt(True, self.config.belt_speed_hz, 1)
+                await self.set_belt(True, self.config.belt_speed_hz, self.default_belt_direction)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
