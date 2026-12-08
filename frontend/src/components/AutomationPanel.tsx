@@ -1,11 +1,24 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Pipette, Play, RotateCcw, Square } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  GripVertical,
+  MoreVertical,
+  Pencil,
+  Pipette,
+  Play,
+  Plus,
+  RotateCcw,
+  Square,
+  Trash2,
+} from 'lucide-react';
 import type {
-  ArmPickPoses,
+  ArmPoseStep,
   AutomationConfig,
   AutomationMode,
   AutomationState,
   BottleColor,
+  PoseColorFilter,
 } from '../types/automation';
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? '';
@@ -16,18 +29,18 @@ const COLORS: { key: BottleColor; label: string; dot: string }[] = [
   { key: 'yellow', label: 'Yellow', dot: '#e5a93c' },
 ];
 
-const POSE_ITEMS: { key: keyof ArmPickPoses; label: string }[] = [
-  { key: 'pick_approach', label: 'Pick approach' },
-  { key: 'pick_grasp', label: 'Pick grasp' },
-  { key: 'safe_lift', label: 'Safe lift' },
-  { key: 'drop_red', label: 'Drop red' },
-  { key: 'drop_blue', label: 'Drop blue' },
-  { key: 'drop_yellow', label: 'Drop yellow' },
-];
+const POSE_COLOR_CYCLE: PoseColorFilter[] = ['all', 'red', 'blue', 'yellow'];
+const POSE_COLOR_DOT: Record<PoseColorFilter, string> = {
+  all: '#85858b',
+  red: '#e5484d',
+  blue: '#4f9cf9',
+  yellow: '#e5a93c',
+};
 
 interface AutomationPanelProps {
   connected: boolean;
   locked: boolean;
+  liveAngles?: number[];
   settingsVersion?: number;
   onModeChange?: (mode: AutomationMode) => void;
   onOpenColorCalibration?: () => void;
@@ -36,6 +49,7 @@ interface AutomationPanelProps {
 export function AutomationPanel({
   connected,
   locked,
+  liveAngles,
   settingsVersion = 0,
   onModeChange,
   onOpenColorCalibration,
@@ -43,6 +57,30 @@ export function AutomationPanel({
   const [state, setState] = useState<AutomationState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState<string>('');
+  const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!openMenuId) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setOpenMenuId(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenuId(null);
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openMenuId]);
 
   const fetchState = useCallback(async () => {
     try {
@@ -109,6 +147,65 @@ export function AutomationPanel({
 
   const cfg = state.config;
   const disabled = !connected || locked || busy;
+  const armSequence: ArmPoseStep[] = cfg.arm_sequence ?? [];
+
+  const updateArmSequence = (nextSeq: ArmPoseStep[]) => {
+    setState((prev) =>
+      prev ? { ...prev, config: { ...prev.config, arm_sequence: nextSeq } } : prev
+    );
+    saveConfig({ ...cfg, arm_sequence: nextSeq });
+  };
+
+  const handleAddPose = () => {
+    const angles =
+      liveAngles && liveAngles.length === 6
+        ? liveAngles.map((a) => Math.round(a * 10) / 10)
+        : [90, 130, 180, 0, 90, 75];
+    const newStep: ArmPoseStep = {
+      id: `pose_${Date.now().toString(36)}`,
+      name: `Pose ${armSequence.length + 1}`,
+      angles,
+      color: 'all',
+    };
+    updateArmSequence([...armSequence, newStep]);
+  };
+
+  const handleMovePose = (fromIdx: number, toIdx: number) => {
+    if (toIdx < 0 || toIdx >= armSequence.length || fromIdx === toIdx) return;
+    const next = [...armSequence];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    updateArmSequence(next);
+  };
+
+  const handleDeletePose = (id: string) => {
+    setOpenMenuId(null);
+    updateArmSequence(armSequence.filter((s) => s.id !== id));
+  };
+
+  const handleStartRename = (step: ArmPoseStep) => {
+    setOpenMenuId(null);
+    setRenamingId(step.id);
+    setRenameDraft(step.name);
+  };
+
+  const handleCommitRename = (id: string) => {
+    const trimmed = renameDraft.trim();
+    setRenamingId(null);
+    if (!trimmed) return;
+    updateArmSequence(
+      armSequence.map((s) => (s.id === id ? { ...s, name: trimmed } : s))
+    );
+  };
+
+  const handleCyclePoseColor = (step: ArmPoseStep) => {
+    if (state.running) return;
+    const idx = POSE_COLOR_CYCLE.indexOf(step.color);
+    const nextColor = POSE_COLOR_CYCLE[(idx + 1) % POSE_COLOR_CYCLE.length];
+    updateArmSequence(
+      armSequence.map((s) => (s.id === step.id ? { ...s, color: nextColor } : s))
+    );
+  };
 
   const handleModeChange = (mode: AutomationMode) => {
     if (state.running) return;
@@ -371,42 +468,227 @@ export function AutomationPanel({
           })}
         </div>
       ) : (
-        <div className="rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] p-3 space-y-2">
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-[#a1a1a6]">Arm pose calibration</span>
-            <span className="text-[#85858b]">Move arm, then Save</span>
+        <div className="rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] p-3 space-y-2.5">
+          {/* Configurable Pre-Action Delay */}
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <label htmlFor="arm-pre-action-delay" className="text-[#a1a1a6]">
+              Delay before acting (s)
+            </label>
+            <input
+              id="arm-pre-action-delay"
+              type="number"
+              step={0.1}
+              min={0}
+              max={30}
+              disabled={state.running}
+              value={cfg.pick_align_delay_s}
+              onChange={(e) => {
+                const v = parseFloat(e.target.value);
+                if (!Number.isNaN(v)) {
+                  const clamped = Math.max(0, Math.min(30, v));
+                  setState((prev) =>
+                    prev
+                      ? { ...prev, config: { ...prev.config, pick_align_delay_s: clamped } }
+                      : prev
+                  );
+                  saveConfig({ ...cfg, pick_align_delay_s: clamped });
+                }
+              }}
+              aria-label="Delay before acting in seconds"
+              className="h-7 w-16 rounded border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-2 text-right font-mono tabular-nums text-[#ededed] disabled:opacity-50"
+            />
           </div>
 
-          {POSE_ITEMS.map((item) => (
-            <div
-              key={item.key}
-              className="flex items-center justify-between gap-2 border-t border-[rgba(237,237,237,0.06)] pt-2 text-xs"
+          <div className="flex items-center justify-between border-t border-[rgba(237,237,237,0.06)] pt-2 text-xs">
+            <span className="text-[#a1a1a6]">Arm pose sequence</span>
+            <button
+              type="button"
+              disabled={state.running || busy}
+              onClick={handleAddPose}
+              className="inline-flex h-6 items-center gap-1 rounded-md border border-[rgba(237,237,237,0.14)] bg-[#232325] px-2 text-xs font-medium text-[#ededed] transition-colors duration-150 hover:bg-[#2c2c30] disabled:opacity-40"
             >
-              <span className="text-[#ededed]">{item.label}</span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={disabled}
-                  onClick={() =>
-                    void callApi(`/api/automation/test-pose/${item.key}`, { method: 'POST' })
-                  }
-                  className="h-7 rounded-md border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-2.5 text-xs text-[#a1a1a6] transition-colors duration-150 hover:text-[#ededed] disabled:opacity-40"
-                >
-                  Go
-                </button>
-                <button
-                  type="button"
-                  disabled={disabled}
-                  onClick={() =>
-                    void callApi(`/api/automation/teach/${item.key}`, { method: 'POST' })
-                  }
-                  className="h-7 rounded-md border border-[rgba(237,237,237,0.16)] bg-[#232325] px-2.5 text-xs font-medium text-[#ededed] transition-colors duration-150 hover:bg-[#2c2c30] disabled:opacity-40"
-                >
-                  Save
-                </button>
-              </div>
+              <Plus size={12} strokeWidth={1.75} />
+              Add pose
+            </button>
+          </div>
+
+          {armSequence.length === 0 ? (
+            <div className="rounded-md border border-dashed border-[rgba(237,237,237,0.08)] py-3 text-center text-xs text-[#85858b]">
+              No poses configured. Click Add pose to capture the current arm position.
             </div>
-          ))}
+          ) : (
+            <div className="space-y-1">
+              {armSequence.map((step, idx) => {
+                const isMenuOpen = openMenuId === step.id;
+                const isRenaming = renamingId === step.id;
+                const isDropTarget = dragOverIndex === idx && dragIndex !== null && dragIndex !== idx;
+
+                return (
+                  <div
+                    key={step.id}
+                    draggable={!state.running && !isRenaming}
+                    onDragStart={(e) => {
+                      setDragIndex(idx);
+                      e.dataTransfer.effectAllowed = 'move';
+                      e.dataTransfer.setData('text/plain', String(idx));
+                    }}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = 'move';
+                      if (dragOverIndex !== idx) setDragOverIndex(idx);
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverIndex === idx) setDragOverIndex(null);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (dragIndex !== null && dragIndex !== idx) {
+                        handleMovePose(dragIndex, idx);
+                      }
+                      setDragIndex(null);
+                      setDragOverIndex(null);
+                    }}
+                    onDragEnd={() => {
+                      setDragIndex(null);
+                      setDragOverIndex(null);
+                    }}
+                    className={`relative flex items-center justify-between gap-1.5 rounded-md border px-1.5 py-1.5 text-xs transition-colors duration-150 ${
+                      isDropTarget
+                        ? 'border-[#e5a93c] bg-[#232325]'
+                        : dragIndex === idx
+                          ? 'border-[rgba(237,237,237,0.16)] bg-[#19191b] opacity-60'
+                          : 'border-[rgba(237,237,237,0.06)] bg-[#19191b]/70 hover:border-[rgba(237,237,237,0.12)]'
+                    }`}
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <span
+                        title="Drag to reorder"
+                        className="cursor-grab text-[#85858b] hover:text-[#ededed] active:cursor-grabbing"
+                      >
+                        <GripVertical size={13} strokeWidth={1.5} />
+                      </span>
+
+                      <button
+                        type="button"
+                        disabled={state.running}
+                        onClick={() => handleCyclePoseColor(step)}
+                        title={`Bottle filter: ${step.color.toUpperCase()} (click to cycle All / Red / Blue / Yellow)`}
+                        aria-label={`Color filter for ${step.name}: ${step.color}`}
+                        className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full hover:bg-[#232325] disabled:opacity-50"
+                      >
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: POSE_COLOR_DOT[step.color] }}
+                        />
+                      </button>
+
+                      {isRenaming ? (
+                        <input
+                          type="text"
+                          autoFocus
+                          value={renameDraft}
+                          onChange={(e) => setRenameDraft(e.target.value)}
+                          onBlur={() => handleCommitRename(step.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') handleCommitRename(step.id);
+                            if (e.key === 'Escape') setRenamingId(null);
+                          }}
+                          aria-label="Rename pose"
+                          className="h-6 min-w-0 flex-1 rounded border border-[#e5a93c]/60 bg-[#141415] px-1.5 text-xs text-[#ededed] focus:outline-none"
+                        />
+                      ) : (
+                        <span className="truncate text-[#ededed]" title={step.name}>
+                          {step.name}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        onClick={() =>
+                          void callApi(`/api/automation/test-pose/${step.id}`, { method: 'POST' })
+                        }
+                        className="h-6 rounded border border-[rgba(237,237,237,0.08)] bg-[#141415] px-2 text-[11px] text-[#a1a1a6] transition-colors duration-150 hover:text-[#ededed] disabled:opacity-40"
+                      >
+                        Go
+                      </button>
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        onClick={() =>
+                          void callApi(`/api/automation/teach/${step.id}`, { method: 'POST' })
+                        }
+                        className="h-6 rounded border border-[rgba(237,237,237,0.16)] bg-[#232325] px-2 text-[11px] font-medium text-[#ededed] transition-colors duration-150 hover:bg-[#2c2c30] disabled:opacity-40"
+                      >
+                        Save
+                      </button>
+
+                      <div className="relative" ref={isMenuOpen ? menuRef : null}>
+                        <button
+                          type="button"
+                          disabled={state.running}
+                          onClick={() => setOpenMenuId(isMenuOpen ? null : step.id)}
+                          aria-label={`Pose options for ${step.name}`}
+                          title="Pose options"
+                          className="inline-flex h-6 w-6 items-center justify-center rounded text-[#85858b] transition-colors duration-150 hover:bg-[#232325] hover:text-[#ededed] disabled:opacity-40"
+                        >
+                          <MoreVertical size={14} strokeWidth={1.5} />
+                        </button>
+
+                        {isMenuOpen && (
+                          <div className="absolute right-0 top-7 z-30 w-36 rounded-lg border border-[rgba(237,237,237,0.14)] bg-[#19191b] p-1 shadow-[0_8px_24px_rgba(0,0,0,0.55)]">
+                            <button
+                              type="button"
+                              onClick={() => handleStartRename(step)}
+                              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-[#ededed] transition-colors duration-150 hover:bg-[#232325]"
+                            >
+                              <Pencil size={12} strokeWidth={1.5} className="text-[#a1a1a6]" />
+                              Rename
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                handleMovePose(idx, idx - 1);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-[#ededed] transition-colors duration-150 hover:bg-[#232325] disabled:opacity-35"
+                            >
+                              <ArrowUp size={12} strokeWidth={1.5} className="text-[#a1a1a6]" />
+                              Move Up
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === armSequence.length - 1}
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                handleMovePose(idx, idx + 1);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-[#ededed] transition-colors duration-150 hover:bg-[#232325] disabled:opacity-35"
+                            >
+                              <ArrowDown size={12} strokeWidth={1.5} className="text-[#a1a1a6]" />
+                              Move Down
+                            </button>
+                            <div className="my-1 h-px bg-[rgba(237,237,237,0.08)]" />
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePose(step.id)}
+                              className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs text-[#e5484d] transition-colors duration-150 hover:bg-[#e5484d]/15"
+                            >
+                              <Trash2 size={12} strokeWidth={1.5} />
+                              Delete
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 

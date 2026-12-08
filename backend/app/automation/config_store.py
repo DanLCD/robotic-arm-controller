@@ -13,6 +13,7 @@ from app.vision.color_detector import DEFAULT_HSV_RANGES, HsvRangeList
 
 AutomationMode = Literal["sorting", "arm_pick"]
 BottleColor = Literal["red", "blue", "yellow"]
+PoseColorFilter = Literal["all", "red", "blue", "yellow"]
 
 CONFIG_PATH = Path(__file__).resolve().parents[2] / "data" / "automation_config.json"
 
@@ -33,6 +34,24 @@ class ArmPickPoses(BaseModel):
     drop_yellow: list[float] = Field(default_factory=lambda: [165.0, 110.0, 135.0, 45.0, 90.0, 180.0])
 
 
+class ArmPoseStep(BaseModel):
+    id: str
+    name: str
+    angles: list[float] = Field(..., min_length=6, max_length=6)
+    color: PoseColorFilter = "all"
+
+
+def default_arm_sequence() -> list[ArmPoseStep]:
+    return [
+        ArmPoseStep(id="pick_approach", name="Pick approach", angles=[90.0, 115.0, 140.0, 45.0, 90.0, 75.0], color="all"),
+        ArmPoseStep(id="pick_grasp", name="Pick grasp", angles=[90.0, 100.0, 125.0, 55.0, 90.0, 180.0], color="all"),
+        ArmPoseStep(id="safe_lift", name="Safe lift", angles=[90.0, 130.0, 165.0, 20.0, 90.0, 180.0], color="all"),
+        ArmPoseStep(id="drop_red", name="Drop red", angles=[45.0, 110.0, 135.0, 45.0, 90.0, 75.0], color="red"),
+        ArmPoseStep(id="drop_blue", name="Drop blue", angles=[135.0, 110.0, 135.0, 45.0, 90.0, 75.0], color="blue"),
+        ArmPoseStep(id="drop_yellow", name="Drop yellow", angles=[165.0, 110.0, 135.0, 45.0, 90.0, 75.0], color="yellow"),
+    ]
+
+
 class AutomationConfig(BaseModel):
     mode: AutomationMode = "sorting"
     belt_speed_hz: int = Field(default=800, ge=100, le=3000)
@@ -40,7 +59,7 @@ class AutomationConfig(BaseModel):
     roi: list[float] = Field(default_factory=lambda: [0.25, 0.20, 0.75, 0.80])
     min_area_pct: float = Field(default=4.0, ge=0.5, le=50.0)
     confirm_frames: int = Field(default=4, ge=1, le=20)
-    pick_align_delay_s: float = Field(default=0.3, ge=0.0, le=10.0)
+    pick_align_delay_s: float = Field(default=0.3, ge=0.0, le=30.0)
     arm_speed_dps: float = Field(default=60.0, ge=10.0, le=180.0)
     grasp_angle: float = Field(default=180.0, ge=75.0, le=180.0)
     release_angle: float = Field(default=75.0, ge=75.0, le=180.0)
@@ -52,6 +71,7 @@ class AutomationConfig(BaseModel):
         }
     )
     arm_poses: ArmPickPoses = Field(default_factory=ArmPickPoses)
+    arm_sequence: list[ArmPoseStep] = Field(default_factory=default_arm_sequence)
     joints: list[JointConfig] = Field(default_factory=factory_joints)
     hsv_ranges: dict[BottleColor, HsvRangeList] = Field(
         default_factory=lambda: {

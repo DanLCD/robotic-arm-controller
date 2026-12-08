@@ -1,5 +1,13 @@
 export type AutomationMode = 'sorting' | 'arm_pick';
 export type BottleColor = 'red' | 'blue' | 'yellow';
+export type PoseColorFilter = 'all' | BottleColor;
+
+export interface ArmPoseStep {
+  id: string;
+  name: string;
+  angles: number[];
+  color: PoseColorFilter;
+}
 
 export interface GateTimingConfig {
   travel_delay_s: number;
@@ -30,6 +38,7 @@ export interface AutomationConfig {
   release_angle: number;
   gates: Record<BottleColor, GateTimingConfig>;
   arm_poses: ArmPickPoses;
+  arm_sequence?: ArmPoseStep[];
   hsv_ranges?: Record<BottleColor, number[][][]>;
 }
 

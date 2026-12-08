@@ -142,18 +142,32 @@ class AutomationEngine:
         save_automation_config(self.config)
 
     def teach_pose(self, pose_name: str) -> list[float]:
-        if not hasattr(self.config.arm_poses, pose_name):
-            raise ValueError(f"Unknown pose name: {pose_name}")
         tel = self._get_driver().get_telemetry()
         pose = [round(a, 1) for a in tel.angles]
-        setattr(self.config.arm_poses, pose_name, pose)
+        matched = False
+        for step in self.config.arm_sequence:
+            if step.id == pose_name:
+                step.angles = list(pose)
+                matched = True
+                break
+        if hasattr(self.config.arm_poses, pose_name):
+            setattr(self.config.arm_poses, pose_name, list(pose))
+            matched = True
+        if not matched:
+            raise ValueError(f"Unknown pose id: {pose_name}")
         save_automation_config(self.config)
         return pose
 
     async def test_pose(self, pose_name: str) -> None:
-        if not hasattr(self.config.arm_poses, pose_name):
-            raise ValueError(f"Unknown pose name: {pose_name}")
-        pose: list[float] = getattr(self.config.arm_poses, pose_name)
+        pose: list[float] | None = None
+        for step in self.config.arm_sequence:
+            if step.id == pose_name:
+                pose = list(step.angles)
+                break
+        if pose is None and hasattr(self.config.arm_poses, pose_name):
+            pose = list(getattr(self.config.arm_poses, pose_name))
+        if pose is None:
+            raise ValueError(f"Unknown pose id: {pose_name}")
         await self._get_driver().set_joints(pose, self.config.arm_speed_dps)
 
     def reset_counts(self) -> None:
@@ -274,31 +288,25 @@ class AutomationEngine:
 
     async def _run_arm_pick(self, color: BottleColor) -> None:
         self._arm_busy = True
-        poses = self.config.arm_poses
-        drop_pose: list[float] = getattr(poses, f"drop_{color}")
-        grasp = self.config.grasp_angle
-        release = self.config.release_angle
 
         try:
-            self.phase = f"Aligning {color}"
             if self.config.pick_align_delay_s > 0:
+                self.phase = f"Waiting {self.config.pick_align_delay_s:.1f}s ({color})"
                 await asyncio.sleep(self.config.pick_align_delay_s)
             if not self.running:
                 return
 
             await self.set_belt(False, self.config.belt_speed_hz, self.default_belt_direction)
 
-            self.phase = f"Picking {color}"
-            await self._move_and_wait([*poses.pick_approach[:5], release])
-            await self._move_and_wait([*poses.pick_grasp[:5], release])
-            await self._move_and_wait([*poses.pick_grasp[:5], grasp])
-            await asyncio.sleep(0.3)
-
-            self.phase = f"Moving {color} to bin"
-            await self._move_and_wait([*poses.safe_lift[:5], grasp])
-            await self._move_and_wait([*drop_pose[:5], grasp])
-            await self._move_and_wait([*drop_pose[:5], release])
-            await asyncio.sleep(0.25)
+            steps = [
+                s for s in self.config.arm_sequence
+                if s.color == "all" or s.color == color
+            ]
+            for step in steps:
+                if not self.running:
+                    return
+                self.phase = f"{step.name} ({color})"
+                await self._move_and_wait(list(step.angles))
 
             self.phase = "Returning home"
             await self._get_driver().home()

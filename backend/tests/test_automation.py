@@ -212,3 +212,67 @@ def test_settings_api_updates_limits_home_inversion_gates_and_belt() -> None:
         assert reset_data["joints"][1]["inverted"] is True
         assert reset_data["belt_speed_hz"] == 800
         assert reset_data["belt_invert"] is False
+
+
+def test_arm_sequence_custom_order_delay_teach_and_color_filter() -> None:
+    import time
+    from app.automation.config_store import ArmPoseStep
+
+    async def _run() -> None:
+        recorded_moves: list[list[float]] = []
+
+        class RecordingMockDriver(MockArmDriver):
+            async def set_joints(self, angles: list[float], speed_dps: float) -> None:
+                recorded_moves.append(list(angles))
+                await super().set_joints(angles, speed_dps)
+
+        driver = RecordingMockDriver()
+        await driver.connect()
+
+        seq = [
+            ArmPoseStep(id="step_a", name="Hover", angles=[80.0, 120.0, 150.0, 30.0, 90.0, 75.0], color="all"),
+            ArmPoseStep(id="step_red", name="Red bin", angles=[40.0, 110.0, 130.0, 45.0, 90.0, 75.0], color="red"),
+            ArmPoseStep(id="step_blue", name="Blue bin", angles=[140.0, 110.0, 130.0, 45.0, 90.0, 75.0], color="blue"),
+        ]
+        cfg = AutomationConfig(
+            mode="arm_pick",
+            pick_align_delay_s=0.15,
+            arm_speed_dps=180.0,
+            arm_sequence=seq,
+        )
+        engine = AutomationEngine(get_driver=lambda: driver, get_camera=lambda: None, config=cfg)
+
+        # Teach custom pose updates step_a angles
+        await driver.set_joints([85.0, 125.0, 145.0, 35.0, 90.0, 80.0], 180.0)
+        await asyncio.sleep(0.35)
+        taught = engine.teach_pose("step_a")
+        assert taught[0] == 85.0
+        assert engine.config.arm_sequence[0].angles[0] == 85.0
+
+        # Test custom pose moves to step_blue
+        recorded_moves.clear()
+        await engine.test_pose("step_blue")
+        assert recorded_moves[-1] == [140.0, 110.0, 130.0, 45.0, 90.0, 75.0]
+
+        # Run arm_pick for 'blue': respects pick_align_delay_s and executes step_a -> step_blue (skips step_red)
+        recorded_moves.clear()
+        await engine.start()
+        t0 = time.monotonic()
+        await engine.handle_detected_bottle("blue")
+        # Wait until sequence completes
+        for _ in range(80):
+            if engine.counts["blue"] == 1:
+                break
+            await asyncio.sleep(0.05)
+        elapsed = time.monotonic() - t0
+        assert engine.counts["blue"] == 1
+        assert elapsed >= 0.14  # respected pick_align_delay_s
+        # First move is step_a (taught), second is step_blue, step_red was skipped
+        assert recorded_moves[0][0] == 85.0
+        assert recorded_moves[1] == [140.0, 110.0, 130.0, 45.0, 90.0, 75.0]
+        assert [40.0, 110.0, 130.0, 45.0, 90.0, 75.0] not in recorded_moves
+
+        await engine.stop()
+        await driver.disconnect()
+
+    asyncio.run(_run())

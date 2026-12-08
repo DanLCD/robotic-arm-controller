@@ -246,6 +246,7 @@ export function App() {
                 <AutomationPanel
                   connected={connected}
                   locked={locked}
+                  liveAngles={liveAngles}
                   settingsVersion={settingsVersion}
                   onModeChange={setAutomationMode}
                   onOpenColorCalibration={() => setColorModalOpen(true)}
