@@ -40,6 +40,7 @@ export interface AutomationConfig {
   release_angle: number;
   gates: Record<BottleColor, GateTimingConfig>;
   arm_poses: ArmPickPoses;
+  arm_home_pose?: number[];
   arm_sequence?: ArmPoseStep[];
   hsv_ranges?: Record<BottleColor, number[][][]>;
 }

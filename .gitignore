@@ -5,3 +5,4 @@ __pycache__/
 node_modules/
 dist/
 drivers/raspberry_pi/pi_gate_defaults.json
+backend/data/automation_config.json

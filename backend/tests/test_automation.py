@@ -242,6 +242,18 @@ def test_arm_sequence_custom_order_delay_teach_and_color_filter() -> None:
         )
         engine = AutomationEngine(get_driver=lambda: driver, get_camera=lambda: None, config=cfg)
 
+        # Teach special arm_home pose
+        await driver.set_joints([95.0, 128.0, 170.0, 10.0, 90.0, 75.0], 180.0)
+        await asyncio.sleep(0.35)
+        taught_home = engine.teach_pose("arm_home")
+        assert taught_home[0] == 95.0
+        assert engine.config.arm_home_pose[0] == 95.0
+
+        # Test special arm_home pose
+        recorded_moves.clear()
+        await engine.test_pose("arm_home")
+        assert recorded_moves[-1][0] == 95.0
+
         # Teach custom pose updates step_a angles
         await driver.set_joints([85.0, 125.0, 145.0, 35.0, 90.0, 80.0], 180.0)
         await asyncio.sleep(0.35)
@@ -254,9 +266,13 @@ def test_arm_sequence_custom_order_delay_teach_and_color_filter() -> None:
         await engine.test_pose("step_blue")
         assert recorded_moves[-1] == [140.0, 110.0, 130.0, 45.0, 90.0, 75.0]
 
-        # Run arm_pick for 'blue': respects pick_align_delay_s and executes step_a -> step_blue (skips step_red)
+        # start() immediately moves to custom arm_home_pose
         recorded_moves.clear()
         await engine.start()
+        assert recorded_moves[0][0] == 95.0
+
+        # Run arm_pick for 'blue': respects pick_align_delay_s, executes step_a -> step_blue -> arm_home_pose
+        recorded_moves.clear()
         t0 = time.monotonic()
         await engine.handle_detected_bottle("blue")
         # Wait until sequence completes
@@ -267,9 +283,10 @@ def test_arm_sequence_custom_order_delay_teach_and_color_filter() -> None:
         elapsed = time.monotonic() - t0
         assert engine.counts["blue"] == 1
         assert elapsed >= 0.14  # respected pick_align_delay_s
-        # First move is step_a (taught), second is step_blue, step_red was skipped
+        # Sequence plays step_a -> step_blue -> arm_home_pose (skipping step_red, NOT replaying home first)
         assert recorded_moves[0][0] == 85.0
         assert recorded_moves[1] == [140.0, 110.0, 130.0, 45.0, 90.0, 75.0]
+        assert recorded_moves[2][0] == 95.0
         assert [40.0, 110.0, 130.0, 45.0, 90.0, 75.0] not in recorded_moves
 
         await engine.stop()
@@ -327,3 +344,24 @@ def test_camera_flip_and_roi_settings_apply_to_detection_and_feed() -> None:
         assert reset["camera_roi"] == [0.25, 0.2, 0.75, 0.8]
         assert reset["camera_flip_h"] is False
         assert reset["camera_flip_v"] is False
+
+
+def test_load_automation_config_bootstraps_untracked_file_from_template(tmp_path: Path) -> None:
+    from app.automation.config_store import load_automation_config, save_automation_config
+
+    template = tmp_path / "automation_config.default.json"
+    local = tmp_path / "automation_config.json"
+
+    tpl_cfg = AutomationConfig(belt_speed_hz=1150, belt_invert=True)
+    save_automation_config(tpl_cfg, template)
+    assert not local.exists()
+
+    loaded = load_automation_config(path=local, template_path=template)
+    assert local.exists()
+    assert loaded.belt_speed_hz == 1150
+    assert loaded.belt_invert is True
+
+    # Modifying local config does not touch template
+    save_automation_config(loaded.model_copy(update={"belt_speed_hz": 1400}), local)
+    assert load_automation_config(path=local, template_path=template).belt_speed_hz == 1400
+    assert AutomationConfig.model_validate_json(template.read_text(encoding="utf-8")).belt_speed_hz == 1150

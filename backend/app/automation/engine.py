@@ -150,6 +150,10 @@ class AutomationEngine:
     def teach_pose(self, pose_name: str) -> list[float]:
         tel = self._get_driver().get_telemetry()
         pose = [round(a, 1) for a in tel.angles]
+        if pose_name == "arm_home":
+            self.config.arm_home_pose = list(pose)
+            save_automation_config(self.config)
+            return pose
         matched = False
         for step in self.config.arm_sequence:
             if step.id == pose_name:
@@ -165,6 +169,9 @@ class AutomationEngine:
         return pose
 
     async def test_pose(self, pose_name: str) -> None:
+        if pose_name == "arm_home":
+            await self._get_driver().set_joints(list(self.config.arm_home_pose), self.config.arm_speed_dps)
+            return
         pose: list[float] | None = None
         for step in self.config.arm_sequence:
             if step.id == pose_name:
@@ -209,6 +216,13 @@ class AutomationEngine:
         # Ensure all gates start closed
         for color in ("red", "blue", "yellow"):
             await self.set_gate(color, self.config.gates[color].closed_angle)
+
+        # In robotic arm mode, move immediately to the special automation Home pose on Start
+        if self.config.mode == "arm_pick":
+            await self._get_driver().set_joints(
+                list(self.config.arm_home_pose),
+                self.config.arm_speed_dps,
+            )
 
         await self.set_belt(True, self.config.belt_speed_hz, self.default_belt_direction)
         self._vision_task = asyncio.create_task(self._vision_loop())
@@ -315,13 +329,7 @@ class AutomationEngine:
                 await self._move_and_wait(list(step.angles))
 
             self.phase = "Returning home"
-            await self._get_driver().home()
-            await asyncio.sleep(0.1)
-            deadline = asyncio.get_running_loop().time() + 6.0
-            while self.running and asyncio.get_running_loop().time() < deadline:
-                if self._get_driver().get_telemetry().state == "READY":
-                    break
-                await asyncio.sleep(0.05)
+            await self._move_and_wait(list(self.config.arm_home_pose))
 
             self.counts[color] += 1
             if self.running:

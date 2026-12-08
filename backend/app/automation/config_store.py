@@ -16,6 +16,7 @@ BottleColor = Literal["red", "blue", "yellow"]
 PoseColorFilter = Literal["all", "red", "blue", "yellow"]
 
 CONFIG_PATH = Path(__file__).resolve().parents[2] / "data" / "automation_config.json"
+TEMPLATE_PATH = Path(__file__).resolve().parents[2] / "data" / "automation_config.default.json"
 
 
 class GateTimingConfig(BaseModel):
@@ -73,6 +74,11 @@ class AutomationConfig(BaseModel):
         }
     )
     arm_poses: ArmPickPoses = Field(default_factory=ArmPickPoses)
+    arm_home_pose: list[float] = Field(
+        default_factory=lambda: [90.0, 130.0, 180.0, 0.0, 90.0, 75.0],
+        min_length=6,
+        max_length=6,
+    )
     arm_sequence: list[ArmPoseStep] = Field(default_factory=default_arm_sequence)
     joints: list[JointConfig] = Field(default_factory=factory_joints)
     hsv_ranges: dict[BottleColor, HsvRangeList] = Field(
@@ -83,14 +89,31 @@ class AutomationConfig(BaseModel):
     )
 
 
-def load_automation_config(path: Path = CONFIG_PATH) -> AutomationConfig:
+def load_automation_config(
+    path: Path = CONFIG_PATH,
+    template_path: Path = TEMPLATE_PATH,
+) -> AutomationConfig:
     if path.exists():
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             return AutomationConfig.model_validate(data)
         except Exception:
             pass
-    return AutomationConfig()
+
+    cfg = AutomationConfig()
+    if template_path.exists():
+        try:
+            data = json.loads(template_path.read_text(encoding="utf-8"))
+            cfg = AutomationConfig.model_validate(data)
+        except Exception:
+            pass
+
+    # Auto-create the untracked local settings file from the template
+    try:
+        save_automation_config(cfg, path)
+    except Exception:
+        pass
+    return cfg
 
 
 def save_automation_config(cfg: AutomationConfig, path: Path = CONFIG_PATH) -> None:

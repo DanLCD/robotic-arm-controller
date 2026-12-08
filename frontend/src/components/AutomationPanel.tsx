@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   GripVertical,
+  Home,
   MoreVertical,
   Pencil,
   Pipette,
@@ -512,13 +513,47 @@ export function AutomationPanel({
             </button>
           </div>
 
-          {armSequence.length === 0 ? (
-            <div className="rounded-md border border-dashed border-[rgba(237,237,237,0.08)] py-3 text-center text-xs text-[#85858b]">
-              No poses configured. Click Add pose to capture the current arm position.
+          <div className="space-y-1">
+            {/* Pinned Special Automation Home Pose (played on Start & after sequence; cannot be deleted or reordered) */}
+            <div
+              title="Played automatically when Start is pressed and after each pick sequence"
+              className="flex items-center justify-between gap-1.5 rounded-md border border-[#e5a93c]/25 bg-[#19191b] px-2 py-1.5 text-xs"
+            >
+              <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                <Home size={13} strokeWidth={1.75} className="shrink-0 text-[#e5a93c]" />
+                <span className="truncate font-medium text-[#ededed]">Home</span>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1 pr-7">
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() =>
+                    void callApi('/api/automation/test-pose/arm_home', { method: 'POST' })
+                  }
+                  className="h-6 rounded border border-[rgba(237,237,237,0.08)] bg-[#141415] px-2 text-[11px] text-[#a1a1a6] transition-colors duration-150 hover:text-[#ededed] disabled:opacity-40"
+                >
+                  Go
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={() =>
+                    void callApi('/api/automation/teach/arm_home', { method: 'POST' })
+                  }
+                  className="h-6 rounded border border-[rgba(237,237,237,0.16)] bg-[#232325] px-2 text-[11px] font-medium text-[#ededed] transition-colors duration-150 hover:bg-[#2c2c30] disabled:opacity-40"
+                >
+                  Save
+                </button>
+              </div>
             </div>
-          ) : (
-            <div className="space-y-1">
-              {armSequence.map((step, idx) => {
+
+            {armSequence.length === 0 ? (
+              <div className="rounded-md border border-dashed border-[rgba(237,237,237,0.08)] py-3 text-center text-xs text-[#85858b]">
+                No sequence poses yet. Click Add pose to capture the current arm position.
+              </div>
+            ) : (
+              armSequence.map((step, idx) => {
                 const isMenuOpen = openMenuId === step.id;
                 const isRenaming = renamingId === step.id;
                 const isDropTarget = dragOverIndex === idx && dragIndex !== null && dragIndex !== idx;
@@ -686,9 +721,9 @@ export function AutomationPanel({
                     </div>
                   </div>
                 );
-              })}
-            </div>
-          )}
+              })
+            )}
+          </div>
         </div>
       )}
 
