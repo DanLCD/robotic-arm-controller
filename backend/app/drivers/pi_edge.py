@@ -59,6 +59,7 @@ class PiCameraStreamProvider(CameraStreamProvider):
         self._idle_grace_s = idle_grace_s
         self._available = False
         self._latest_frame: bytes | None = None
+        self._latest_frame_ts: float = 0.0
         self._frame_seq: int = 0
         self._frame_event = asyncio.Event()
         self._active_viewers: int = 0
@@ -69,8 +70,14 @@ class PiCameraStreamProvider(CameraStreamProvider):
         self._available = available
         if not available:
             self._latest_frame = None
-            self._frame_event.set()
+            self._latest_frame_ts = 0.0
+            self._notify_waiters()
             self._stop_upstream_now()
+
+    def _notify_waiters(self) -> None:
+        prev = self._frame_event
+        self._frame_event = asyncio.Event()
+        prev.set()
 
     def is_available(self) -> bool:
         return bool(self._http_base) and self._available
@@ -80,8 +87,12 @@ class PiCameraStreamProvider(CameraStreamProvider):
             return None
         return "/api/camera/stream"
 
-    def get_latest_frame(self) -> bytes | None:
-        return self._latest_frame if self.is_available() else None
+    def get_latest_frame(self, max_age_s: float | None = None) -> bytes | None:
+        if not self.is_available() or self._latest_frame is None:
+            return None
+        if max_age_s is not None and (time.monotonic() - self._latest_frame_ts) > max_age_s:
+            return None
+        return self._latest_frame
 
     def _cancel_idle_close(self) -> None:
         if self._idle_close_task is not None:
@@ -155,9 +166,10 @@ class PiCameraStreamProvider(CameraStreamProvider):
                             buf = buf[soi:]
                             break
                         self._latest_frame = buf[soi : eoi + 2]
+                        self._latest_frame_ts = time.monotonic()
                         buf = buf[eoi + 2 :]
                         self._frame_seq += 1
-                        self._frame_event.set()
+                        self._notify_waiters()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -183,18 +195,21 @@ class PiCameraStreamProvider(CameraStreamProvider):
 
         self._active_viewers += 1
         self._ensure_upstream_started()
-        last_seq = -1
+        # Replay cached frame immediately only if it is fresh; otherwise wait for next live frame
+        has_fresh = (
+            self._latest_frame is not None
+            and (time.monotonic() - self._latest_frame_ts) <= 2.0
+        )
+        last_seq = -1 if has_fresh else self._frame_seq
         try:
             while self._available:
                 if self._latest_frame is not None and self._frame_seq != last_seq:
                     last_seq = self._frame_seq
                     yield self._wrap_mjpeg_frame(self._latest_frame)
-                self._frame_event.clear()
-                # Re-check after clearing in case a frame arrived concurrently
-                if self._latest_frame is not None and self._frame_seq != last_seq:
                     continue
+                wait_event = self._frame_event
                 try:
-                    await asyncio.wait_for(self._frame_event.wait(), timeout=0.5)
+                    await asyncio.wait_for(wait_event.wait(), timeout=0.5)
                 except TimeoutError:
                     pass
         except (asyncio.CancelledError, GeneratorExit):

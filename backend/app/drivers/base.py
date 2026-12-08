@@ -84,7 +84,7 @@ class CameraStreamProvider(ABC):
     def get_stream_url(self) -> str | None:
         """Return the upstream MJPEG/WebRTC stream URL if available."""
 
-    def get_latest_frame(self) -> bytes | None:
+    def get_latest_frame(self, max_age_s: float | None = None) -> bytes | None:
         """Optional instant access to the most recently cached JPEG frame."""
         return None
 

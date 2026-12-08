@@ -81,12 +81,12 @@ class AutomationEngine:
         save_automation_config(new_cfg)
         return self.config
 
-    async def capture_single_jpeg(self, timeout_s: float = 3.0) -> bytes:
+    async def capture_single_jpeg(self, timeout_s: float = 5.0) -> bytes:
         cam = self._get_camera()
         if cam is None or not cam.is_available():
             raise RuntimeError("Camera is offline; connect Raspberry Pi camera first")
 
-        cached = cam.get_latest_frame()
+        cached = cam.get_latest_frame(max_age_s=2.0)
         if cached is not None:
             return cached
 
@@ -94,15 +94,20 @@ class AutomationEngine:
         buf = b""
         deadline = asyncio.get_running_loop().time() + timeout_s
         try:
-            async for chunk in stream:
+            while True:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    break
+                try:
+                    chunk = await asyncio.wait_for(anext(stream), timeout=remaining)
+                except (TimeoutError, StopAsyncIteration):
+                    break
                 buf += chunk
                 soi = buf.find(b"\xff\xd8")
                 if soi != -1:
                     eoi = buf.find(b"\xff\xd9", soi + 2)
                     if eoi != -1:
                         return buf[soi : eoi + 2]
-                if asyncio.get_running_loop().time() > deadline:
-                    break
         finally:
             try:
                 await stream.aclose()

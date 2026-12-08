@@ -73,6 +73,7 @@ class PiBluetoothCameraProvider(CameraStreamProvider):
     def __init__(self, on_stream_toggle=None, *, idle_grace_s: float = 3.0) -> None:
         self._available = False
         self._latest_frame: bytes | None = None
+        self._latest_frame_ts: float = 0.0
         self._frame_seq = 0
         self._frame_event = asyncio.Event()
         self._active_viewers = 0
@@ -86,19 +87,26 @@ class PiBluetoothCameraProvider(CameraStreamProvider):
             self._idle_stop_task.cancel()
             self._idle_stop_task = None
 
+    def _notify_waiters(self) -> None:
+        prev = self._frame_event
+        self._frame_event = asyncio.Event()
+        prev.set()
+
     def set_available(self, available: bool) -> None:
         self._available = available
         if not available:
             self._cancel_idle_stop()
             self._stream_active = False
             self._latest_frame = None
-            self._frame_event.set()
+            self._latest_frame_ts = 0.0
+            self._notify_waiters()
 
     def push_frame(self, jpeg_bytes: bytes) -> None:
         self._latest_frame = jpeg_bytes
+        self._latest_frame_ts = time.monotonic()
         self._frame_seq += 1
         self._available = True
-        self._frame_event.set()
+        self._notify_waiters()
 
     def is_available(self) -> bool:
         return self._available
@@ -108,8 +116,12 @@ class PiBluetoothCameraProvider(CameraStreamProvider):
             return None
         return "/api/camera/stream"
 
-    def get_latest_frame(self) -> bytes | None:
-        return self._latest_frame if self._available else None
+    def get_latest_frame(self, max_age_s: float | None = None) -> bytes | None:
+        if not self._available or self._latest_frame is None:
+            return None
+        if max_age_s is not None and (time.monotonic() - self._latest_frame_ts) > max_age_s:
+            return None
+        return self._latest_frame
 
     async def stream_mjpeg(self) -> AsyncIterator[bytes]:
         self._active_viewers += 1
@@ -118,7 +130,11 @@ class PiBluetoothCameraProvider(CameraStreamProvider):
             self._stream_active = True
             await self._on_stream_toggle(True)
 
-        last_seq = -1
+        has_fresh = (
+            self._latest_frame is not None
+            and (time.monotonic() - self._latest_frame_ts) <= 2.0
+        )
+        last_seq = -1 if has_fresh else self._frame_seq
         try:
             while self._available:
                 if self._latest_frame is not None and self._frame_seq != last_seq:
@@ -131,11 +147,10 @@ class PiBluetoothCameraProvider(CameraStreamProvider):
                         + frame
                         + b"\r\n"
                     )
-                self._frame_event.clear()
-                if self._latest_frame is not None and self._frame_seq != last_seq:
                     continue
+                wait_event = self._frame_event
                 try:
-                    await asyncio.wait_for(self._frame_event.wait(), timeout=0.5)
+                    await asyncio.wait_for(wait_event.wait(), timeout=0.5)
                 except TimeoutError:
                     pass
         except (asyncio.CancelledError, GeneratorExit):

@@ -96,3 +96,60 @@ def test_bt_camera_provider_grace_period_avoids_c0_c1_thrashing() -> None:
         assert toggles == [True, False]
 
     asyncio.run(_run())
+
+
+def test_capture_single_jpeg_uses_fresh_cache_and_rejects_stale_or_stalled() -> None:
+    import time
+    import pytest
+    from app.automation.engine import AutomationEngine
+    from app.drivers.base import CameraStreamProvider
+    from app.drivers.mock_driver import MockArmDriver
+
+    async def _run() -> None:
+        cam = PiBluetoothCameraProvider(idle_grace_s=0.1)
+        cam.push_frame(FAKE_JPEG_1)
+
+        engine = AutomationEngine(
+            get_driver=lambda: MockArmDriver(),
+            get_camera=lambda: cam,
+        )
+
+        # Fresh cached frame returns immediately
+        got = await engine.capture_single_jpeg(timeout_s=0.5)
+        assert got == FAKE_JPEG_1
+
+        # Stale cached frame (>2s old) is ignored so capture waits for a fresh live frame
+        cam._latest_frame_ts = time.monotonic() - 10.0
+
+        async def _push_fresh() -> None:
+            await asyncio.sleep(0.05)
+            cam.push_frame(FAKE_JPEG_2)
+
+        pusher = asyncio.create_task(_push_fresh())
+        got2 = await engine.capture_single_jpeg(timeout_s=1.0)
+        await pusher
+        assert got2 == FAKE_JPEG_2
+
+        # Stalled stream times out cleanly within timeout_s
+        class StalledCamera(CameraStreamProvider):
+            def is_available(self) -> bool:
+                return True
+
+            def get_stream_url(self) -> str | None:
+                return "/api/camera/stream"
+
+            async def stream_mjpeg(self) -> AsyncIterator[bytes]:
+                await asyncio.sleep(5.0)
+                if False:  # pragma: no cover
+                    yield b""
+
+        stalled_engine = AutomationEngine(
+            get_driver=lambda: MockArmDriver(),
+            get_camera=lambda: StalledCamera(),
+        )
+        t0 = time.monotonic()
+        with pytest.raises(RuntimeError, match="Timed out waiting for a camera frame"):
+            await stalled_engine.capture_single_jpeg(timeout_s=0.15)
+        assert time.monotonic() - t0 < 1.0
+
+    asyncio.run(_run())
