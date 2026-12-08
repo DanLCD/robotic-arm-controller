@@ -385,3 +385,47 @@ def test_preview_annotate_does_not_steal_detection_latch_from_sorting() -> None:
     assert det.detect_jpeg(raw_jpeg).confirmed_event is None
     assert det.detect_jpeg(raw_jpeg).confirmed_event is None
     assert det.detect_jpeg(raw_jpeg).confirmed_event == "red"
+
+
+def test_arm_pick_queues_multiple_bottles_and_pauses_timers_while_belt_stopped() -> None:
+    from app.automation.config_store import ArmPoseStep
+
+    async def _run() -> None:
+        driver = MockArmDriver()
+        await driver.connect()
+
+        seq = [
+            ArmPoseStep(id="red_drop", name="Red", angles=[45.0, 110.0, 135.0, 45.0, 90.0, 75.0], color="red"),
+            ArmPoseStep(id="blue_drop", name="Blue", angles=[135.0, 110.0, 135.0, 45.0, 90.0, 75.0], color="blue"),
+        ]
+        cfg = AutomationConfig(
+            mode="arm_pick",
+            pick_align_delay_s=0.25,
+            arm_speed_dps=180.0,
+            arm_sequence=seq,
+        )
+        engine = AutomationEngine(get_driver=lambda: driver, get_camera=lambda: None, config=cfg)
+        await engine.start()
+
+        # Bottle #1 (red) detected at t=0
+        await engine.handle_detected_bottle("red")
+        await asyncio.sleep(0.10)
+        # Bottle #2 (blue) detected while Bottle #1 is still traveling on the belt
+        await engine.handle_detected_bottle("blue")
+        assert engine.get_state()["arm_queue_length"] == 2
+
+        # Wait for BOTH bottles to be picked sequentially
+        for _ in range(120):
+            if engine.counts["red"] == 1 and engine.counts["blue"] == 1:
+                break
+            await asyncio.sleep(0.05)
+
+        assert engine.counts["red"] == 1
+        assert engine.counts["blue"] == 1
+        assert engine.get_state()["arm_queue_length"] == 0
+        assert driver.belt_running is True
+
+        await engine.stop()
+        await driver.disconnect()
+
+    asyncio.run(_run())

@@ -56,7 +56,9 @@ class AutomationEngine:
         }
 
         self._vision_task: asyncio.Task[None] | None = None
+        self._arm_worker_task: asyncio.Task[None] | None = None
         self._active_tasks: set[asyncio.Task[None]] = set()
+        self._arm_queue: list[dict[str, Any]] = []
         self._arm_busy: bool = False
 
     def get_state(self) -> dict[str, Any]:
@@ -70,6 +72,7 @@ class AutomationEngine:
             "belt_speed_hz": self.config.belt_speed_hz,
             "belt_direction": self.belt_direction,
             "gates": dict(self.gates),
+            "arm_queue_length": len(self._arm_queue),
             "config": self.config.model_dump(),
         }
 
@@ -210,6 +213,7 @@ class AutomationEngine:
             return
         self.running = True
         self._arm_busy = False
+        self._arm_queue.clear()
         self.detector.reset()
         self.phase = "Scanning"
 
@@ -225,20 +229,25 @@ class AutomationEngine:
             )
 
         await self.set_belt(True, self.config.belt_speed_hz, self.default_belt_direction)
+        if self.config.mode == "arm_pick":
+            self._arm_worker_task = asyncio.create_task(self._arm_queue_loop())
         self._vision_task = asyncio.create_task(self._vision_loop())
 
     async def stop(self) -> None:
         self.running = False
         self._arm_busy = False
+        self._arm_queue.clear()
         self.phase = "Idle"
 
-        if self._vision_task is not None:
-            self._vision_task.cancel()
-            try:
-                await self._vision_task
-            except asyncio.CancelledError:
-                pass
-            self._vision_task = None
+        for attr in ("_vision_task", "_arm_worker_task"):
+            task = getattr(self, attr)
+            setattr(self, attr, None)
+            if task is not None:
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
 
         for task in list(self._active_tasks):
             task.cancel()
@@ -263,9 +272,12 @@ class AutomationEngine:
         if self.config.mode == "sorting":
             task = asyncio.create_task(self._run_sorting_gate(color))
             self._track_task(task)
-        elif self.config.mode == "arm_pick" and not self._arm_busy:
-            task = asyncio.create_task(self._run_arm_pick(color))
-            self._track_task(task)
+        elif self.config.mode == "arm_pick":
+            self._arm_queue.append(
+                {"color": color, "remaining_s": float(self.config.pick_align_delay_s)}
+            )
+            if self._arm_worker_task is None or self._arm_worker_task.done():
+                self._arm_worker_task = asyncio.create_task(self._arm_queue_loop())
 
     def _track_task(self, task: asyncio.Task[None]) -> None:
         self._active_tasks.add(task)
@@ -306,13 +318,45 @@ class AutomationEngine:
                 return
             await asyncio.sleep(0.05)
 
+    async def _arm_queue_loop(self) -> None:
+        """Pause-aware bottle queue for Robotic Arm mode.
+
+        Each detected bottle enters with remaining_s = pick_align_delay_s.
+        Timers tick down ONLY while the belt is moving, so all queued bottles
+        preserve their exact belt spacing while the belt pauses for an active pick.
+        """
+        loop = asyncio.get_running_loop()
+        last_t = loop.time()
+        try:
+            while self.running:
+                await asyncio.sleep(0.03)
+                now = loop.time()
+                dt = max(0.0, now - last_t)
+                last_t = now
+
+                if not self._arm_queue:
+                    continue
+
+                if self.belt_running and not self._arm_busy:
+                    for item in self._arm_queue:
+                        item["remaining_s"] = max(0.0, float(item["remaining_s"]) - dt)
+
+                    front = self._arm_queue[0]
+                    if front["remaining_s"] <= 0.0:
+                        self._arm_queue.pop(0)
+                        await self._run_arm_pick(front["color"])
+                        # Reset clock after pick so belt-stop duration never subtracts from queued bottles
+                        last_t = loop.time()
+                    else:
+                        q_suffix = f", +{len(self._arm_queue) - 1} queued" if len(self._arm_queue) > 1 else ""
+                        self.phase = f"Waiting {front['remaining_s']:.1f}s ({front['color']}{q_suffix})"
+        except asyncio.CancelledError:
+            raise
+
     async def _run_arm_pick(self, color: BottleColor) -> None:
         self._arm_busy = True
 
         try:
-            if self.config.pick_align_delay_s > 0:
-                self.phase = f"Waiting {self.config.pick_align_delay_s:.1f}s ({color})"
-                await asyncio.sleep(self.config.pick_align_delay_s)
             if not self.running:
                 return
 
