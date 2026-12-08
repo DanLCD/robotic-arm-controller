@@ -471,6 +471,7 @@ async def get_camera_stream(
                             jpeg_bytes,
                             status_text=status_label,
                             mask_color=mask_color,
+                            update_state=False,
                         )
                     yield (
                         b"--frame\r\n"

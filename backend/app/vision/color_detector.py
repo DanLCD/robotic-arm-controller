@@ -180,7 +180,7 @@ class BottleColorDetector:
         ok, enc = cv2.imencode(".jpg", flipped, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
         return enc.tobytes() if ok else jpeg_bytes
 
-    def detect_bgr(self, frame_bgr: np.ndarray) -> DetectionResult:
+    def detect_bgr(self, frame_bgr: np.ndarray, *, update_state: bool = True) -> DetectionResult:
         h, w = frame_bgr.shape[:2]
         x1 = max(0, min(w - 1, int(self.roi[0] * w)))
         y1 = max(0, min(h - 1, int(self.roi[1] * h)))
@@ -228,23 +228,24 @@ class BottleColorDetector:
 
         # Debounce & per-bottle latch so one bottle triggers once until it exits ROI
         confirmed_event: BottleColor | None = None
-        if best_color is None:
-            self._candidate = None
-            self._streak = 0
-            self._empty_streak += 1
-            if self._empty_streak >= 3:
-                self._latched_color = None
-        else:
-            self._empty_streak = 0
-            if best_color == self._candidate:
-                self._streak += 1
+        if update_state:
+            if best_color is None:
+                self._candidate = None
+                self._streak = 0
+                self._empty_streak += 1
+                if self._empty_streak >= 3:
+                    self._latched_color = None
             else:
-                self._candidate = best_color
-                self._streak = 1
+                self._empty_streak = 0
+                if best_color == self._candidate:
+                    self._streak += 1
+                else:
+                    self._candidate = best_color
+                    self._streak = 1
 
-            if self._streak >= self.confirm_frames and self._latched_color != best_color:
-                self._latched_color = best_color
-                confirmed_event = best_color
+                if self._streak >= self.confirm_frames and self._latched_color != best_color:
+                    self._latched_color = best_color
+                    confirmed_event = best_color
 
         return DetectionResult(
             color=best_color,
@@ -253,11 +254,22 @@ class BottleColorDetector:
             confirmed_event=confirmed_event,
         )
 
+    def detect_jpeg(self, jpeg_bytes: bytes) -> DetectionResult:
+        """Decode, apply configured flips, and run stateful bottle detection (no overlay drawing)."""
+        arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
+        frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if frame is None:
+            return DetectionResult(None, 0.0, None, None)
+        frame = apply_camera_flip(frame, self.flip_h, self.flip_v)
+        return self.detect_bgr(frame, update_state=True)
+
     def annotate_jpeg(
         self,
         jpeg_bytes: bytes,
         status_text: str = "",
         mask_color: BottleColor | None = None,
+        *,
+        update_state: bool = True,
     ) -> tuple[bytes, DetectionResult]:
         arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
         frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
@@ -265,7 +277,7 @@ class BottleColorDetector:
             return jpeg_bytes, DetectionResult(None, 0.0, None, None)
 
         frame = apply_camera_flip(frame, self.flip_h, self.flip_v)
-        res = self.detect_bgr(frame)
+        res = self.detect_bgr(frame, update_state=update_state)
         h, w = frame.shape[:2]
         x1, y1 = int(self.roi[0] * w), int(self.roi[1] * h)
         x2, y2 = int(self.roi[2] * w), int(self.roi[3] * h)

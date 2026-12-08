@@ -365,3 +365,23 @@ def test_load_automation_config_bootstraps_untracked_file_from_template(tmp_path
     save_automation_config(loaded.model_copy(update={"belt_speed_hz": 1400}), local)
     assert load_automation_config(path=local, template_path=template).belt_speed_hz == 1400
     assert AutomationConfig.model_validate_json(template.read_text(encoding="utf-8")).belt_speed_hz == 1150
+
+
+def test_preview_annotate_does_not_steal_detection_latch_from_sorting() -> None:
+    """Regression: /api/camera/stream?annotated=1 must not consume confirmed_event before AutomationEngine."""
+    det = BottleColorDetector(confirm_frames=3, min_area_pct=4.0)
+    frame = _make_bottle_frame((20, 20, 230))  # red bottle
+    ok, enc = cv2.imencode(".jpg", frame)
+    assert ok
+    raw_jpeg = enc.tobytes()
+
+    # Simulate UI preview calling annotate_jpeg(update_state=False) many times first
+    for _ in range(10):
+        _, preview_res = det.annotate_jpeg(raw_jpeg, status_text="sorting | Scanning", update_state=False)
+        assert preview_res.color == "red"
+        assert preview_res.confirmed_event is None
+
+    # AutomationEngine's detect_jpeg() must still confirm the bottle on the 3rd frame!
+    assert det.detect_jpeg(raw_jpeg).confirmed_event is None
+    assert det.detect_jpeg(raw_jpeg).confirmed_event is None
+    assert det.detect_jpeg(raw_jpeg).confirmed_event == "red"

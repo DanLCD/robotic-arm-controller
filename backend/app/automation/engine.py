@@ -372,7 +372,7 @@ class AutomationEngine:
                             break
                         jpeg_bytes = buf[soi : eoi + 2]
                         buf = buf[eoi + 2 :]
-                        _, res = self.detector.annotate_jpeg(jpeg_bytes)
+                        res = self.detector.detect_jpeg(jpeg_bytes)
                         if res.confirmed_event is not None:
                             await self.handle_detected_bottle(res.confirmed_event)
             except asyncio.CancelledError:
