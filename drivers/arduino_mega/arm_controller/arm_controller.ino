@@ -5,10 +5,13 @@
  *   PC -> Mega:
  *     <M:a0,a1,a2,a3,a4,a5,spd>       Move joints to angles (deg) at spd (deg/s)
  *     <H>                             Move to HOME_ANGLES
- *     <E>                             Emergency Stop (freeze motion, enter ESTOPPED)
+ *     <E>                             Emergency Stop (freeze arm + stop belt + close gates)
  *     <R>                             Reset from ESTOPPED to READY
  *     <I:f0,f1,f2,f3,f4,f5>           Set per-joint inversion flags (0 or 1)
  *     <L:lo0,hi0,...,lo5,hi5>         Set per-joint min/max angle limits (deg)
+ *     <B:run(0/1),speed_hz,dir(1/-1)> Control TB6600 conveyor belt stepper
+ *     <G:red|blue|yellow,angle>       Move sorting diverter gate servo (deg)
+ *     <GC:red,blue,yellow>            Set sorting gate closed angles (deg)
  *     <P>                             Ping
  *
  *   Mega -> PC:
@@ -30,6 +33,13 @@ enum ArmState {
 };
 
 Servo servos[NUM_JOINTS];
+Servo gateServos[NUM_GATES];
+float gateClosedAngles[NUM_GATES];
+float gateAngles[NUM_GATES];
+bool beltRunning = false;
+unsigned int beltSpeedHz = BELT_DEFAULT_HZ;
+int beltDirection = 1;
+
 float minAngles[NUM_JOINTS];
 float maxAngles[NUM_JOINTS];
 bool invertServo[NUM_JOINTS];
@@ -126,9 +136,108 @@ void handleHomeCommand() {
   Serial.println("<OK:H>");
 }
 
+void applyBeltHardware() {
+  uint8_t enaOn = BELT_ENA_ACTIVE_LOW ? LOW : HIGH;
+  uint8_t enaOff = BELT_ENA_ACTIVE_LOW ? HIGH : LOW;
+
+  if (beltRunning) {
+    digitalWrite(BELT_ENA_PIN, enaOn);
+    bool forward = (beltDirection >= 0);
+    if (BELT_INVERT_DIR) {
+      forward = !forward;
+    }
+    digitalWrite(BELT_DIR_PIN, forward ? LOW : HIGH);
+    tone(BELT_PUL_PIN, beltSpeedHz);
+  } else {
+    noTone(BELT_PUL_PIN);
+    digitalWrite(BELT_PUL_PIN, LOW);
+    digitalWrite(BELT_ENA_PIN, enaOff);
+  }
+}
+
+void writeGateServo(uint8_t idx, float angle) {
+  if (idx >= NUM_GATES) return;
+  float clamped = clampFloat(angle, 0.0f, 180.0f);
+  gateAngles[idx] = clamped;
+  gateServos[idx].write((int)(clamped + 0.5f));
+}
+
+int gateNameToIndex(const char* name) {
+  if (strcmp(name, "red") == 0 || strcmp(name, "0") == 0) return 0;
+  if (strcmp(name, "blue") == 0 || strcmp(name, "1") == 0) return 1;
+  if (strcmp(name, "yellow") == 0 || strcmp(name, "2") == 0) return 2;
+  return -1;
+}
+
+void handleBeltCommand(char* payload) {
+  char* tokRun = strtok(payload, ",");
+  char* tokHz = strtok(nullptr, ",");
+  char* tokDir = strtok(nullptr, ",");
+
+  if (tokRun == nullptr) {
+    Serial.println("<ERR:BAD_ARG_COUNT>");
+    return;
+  }
+
+  beltRunning = (atoi(tokRun) != 0);
+  if (tokHz != nullptr) {
+    long hz = atol(tokHz);
+    if (hz < (long)BELT_MIN_HZ) hz = (long)BELT_MIN_HZ;
+    if (hz > (long)BELT_MAX_HZ) hz = (long)BELT_MAX_HZ;
+    beltSpeedHz = (unsigned int)hz;
+  }
+  if (tokDir != nullptr) {
+    beltDirection = (atoi(tokDir) >= 0) ? 1 : -1;
+  }
+
+  applyBeltHardware();
+  Serial.println("<OK:B>");
+}
+
+void handleGateCommand(char* payload) {
+  char* tokColor = strtok(payload, ",");
+  char* tokAngle = strtok(nullptr, ",");
+  if (tokColor == nullptr || tokAngle == nullptr) {
+    Serial.println("<ERR:BAD_ARG_COUNT>");
+    return;
+  }
+
+  int idx = gateNameToIndex(tokColor);
+  if (idx < 0) {
+    Serial.println("<ERR:UNKNOWN_GATE>");
+    return;
+  }
+
+  writeGateServo((uint8_t)idx, (float)atof(tokAngle));
+  Serial.println("<OK:G>");
+}
+
+void handleGateConfigCommand(char* payload) {
+  float parsed[NUM_GATES];
+  uint8_t count = 0;
+  char* token = strtok(payload, ",");
+  while (token != nullptr && count < NUM_GATES) {
+    parsed[count++] = clampFloat((float)atof(token), 0.0f, 180.0f);
+    token = strtok(nullptr, ",");
+  }
+  if (count != NUM_GATES) {
+    Serial.println("<ERR:BAD_GC_COUNT>");
+    return;
+  }
+  for (uint8_t i = 0; i < NUM_GATES; ++i) {
+    gateClosedAngles[i] = parsed[i];
+  }
+  Serial.println("<OK:GC>");
+}
+
 void handleEstopCommand() {
   for (uint8_t i = 0; i < NUM_JOINTS; ++i) {
     targetAngles[i] = currentAngles[i];
+  }
+  beltRunning = false;
+  applyBeltHardware();
+  for (uint8_t i = 0; i < NUM_GATES; ++i) {
+    writeGateServo(i, gateClosedAngles[i]);
   }
   armState = STATE_ESTOPPED;
   Serial.println("<OK:E>");
@@ -212,6 +321,12 @@ void processFrame(char* frame) {
     handleInvertCommand(frame + 2);
   } else if (strncmp(frame, "L:", 2) == 0) {
     handleLimitsCommand(frame + 2);
+  } else if (strncmp(frame, "B:", 2) == 0) {
+    handleBeltCommand(frame + 2);
+  } else if (strncmp(frame, "GC:", 3) == 0) {
+    handleGateConfigCommand(frame + 3);
+  } else if (strncmp(frame, "G:", 2) == 0) {
+    handleGateCommand(frame + 2);
   } else if (strcmp(frame, "P") == 0) {
     Serial.println("<PONG>");
   } else {
@@ -290,6 +405,21 @@ void setup() {
   }
 
   writeServos();
+
+  // Initialize TB6600 conveyor belt pins (stopped & disabled at boot)
+  pinMode(BELT_PUL_PIN, OUTPUT);
+  pinMode(BELT_DIR_PIN, OUTPUT);
+  pinMode(BELT_ENA_PIN, OUTPUT);
+  beltRunning = false;
+  applyBeltHardware();
+
+  // Initialize 3 sorting gate servos at closed angles
+  for (uint8_t i = 0; i < NUM_GATES; ++i) {
+    gateClosedAngles[i] = GATE_CLOSED_ANGLES[i];
+    gateServos[i].attach(GATE_PINS[i]);
+    writeGateServo(i, gateClosedAngles[i]);
+  }
+
   lastServoUpdateMs = millis();
   lastTelemetryMs = millis();
 

@@ -81,14 +81,23 @@ The Raspberry Pi 3B+ edge server also runs a built-in **Bluetooth Classic SPP (R
 
 ---
 
-## Hybrid Mode: Arduino Mega (Arm) + Raspberry Pi (Conveyor, Gates & Camera)
+## Minimal Camera-Only Mode: Arduino Mega (All Actuators) + Raspberry Pi (Camera Only)
 
-To avoid overloading the Raspberry Pi with 10 simultaneous PWM outputs, you can move the **6 arm servos** to an **Arduino Mega 2560** plugged into the PC via USB, while the Raspberry Pi handles only the **TB6600 conveyor stepper + 3 sorting gate servos (4 PWM channels)** and the **camera**:
+To eliminate all PWM and actuator load on the Raspberry Pi 3B+, move **every actuator** to the **Arduino Mega 2560** (plugged into the PC via USB) and run the Raspberry Pi strictly as a lightweight MJPEG camera server:
 
-1. Move the 6 arm servo signal wires from Pi GPIOs `17, 18, 27, 22, 23, 24` to Arduino Mega pins `7, 6, 5, 4, 3, 2` (with external servo power and common ground to the Mega).
+1. **Arduino Mega 2560 Wiring**:
+   - **6 Arm Servos**: Pins `7` (Base), `6` (Shoulder), `5` (Elbow), `4` (Wrist Pitch), `3` (Wrist Roll), `2` (Gripper)
+   - **3 Sorting Gate Servos**: Pins `8` (Red), `9` (Blue), `10` (Yellow)
+   - **TB6600 Conveyor Stepper**: `PUL+` = Pin `22`, `DIR+` = Pin `24`, `ENA+` = Pin `26`
+   - Power all 9 servos from an external regulated 5V–7.4V DC supply with common `GND` to the Arduino Mega.
 2. Flash `drivers/arduino_mega/arm_controller/arm_controller.ino` to the Arduino Mega and plug it into the PC via USB.
-3. *(Optional)* Start the Raspberry Pi edge node with `ARM_SERVOS_ENABLED=0` so the 6 arm GPIO pins are never claimed at boot (the PC also releases them automatically when connecting in Hybrid mode):
+3. Start the Raspberry Pi in minimal **camera-only** mode (skips `pigpio`, servos, conveyor, and Bluetooth):
    ```bash
-   ARM_SERVOS_ENABLED=0 ./start_pi.sh
+   chmod +x start_pi_camera_only.sh
+   ./start_pi_camera_only.sh
    ```
-4. In the PC web UI TopBar, select **Mega + Pi (Wi-Fi)** or **Mega + Pi (Bluetooth)**, choose the Mega COM port and Pi address/BT port, and click **Connect**.
+   Or install it as an autostart service in camera-only mode:
+   ```bash
+   ./install_service.sh --camera-only
+   ```
+4. In the PC web UI TopBar, select **Mega + Pi (Wi-Fi)** (or **Mega + Pi (Bluetooth)**), choose the Mega COM port and Pi address, and click **Connect**. All arm, belt, and gate commands go over USB to the Arduino Mega; the Raspberry Pi only serves the camera feed.

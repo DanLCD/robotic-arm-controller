@@ -172,6 +172,28 @@ class SerialMegaDriver(ArmDriver):
         await self._send_raw(f"<L:{limits_csv}>\n".encode("ascii"))
         await self._send_raw(f"<I:{flags_csv}>\n".encode("ascii"))
 
+    async def set_belt(self, running: bool, speed_hz: int, direction: int = 1) -> None:
+        flag = 1 if running else 0
+        d = 1 if direction >= 0 else -1
+        await self._send_raw(f"<B:{flag},{int(speed_hz)},{d}>\n".encode("ascii"))
+
+    async def set_gate(self, color: str, angle: float) -> None:
+        await self._send_raw(f"<G:{color.lower()},{float(angle):.1f}>\n".encode("ascii"))
+
+    async def sync_gate_config(self, gates: dict[str, Any]) -> None:
+        if self._serial is None or not self._serial.is_open or self._state == "DISCONNECTED":
+            return
+        vals = []
+        for color in ("red", "blue", "yellow"):
+            g = gates.get(color)
+            angle = (
+                g.closed_angle
+                if hasattr(g, "closed_angle")
+                else (g["closed_angle"] if isinstance(g, dict) else 0.0)
+            )
+            vals.append(f"{float(angle):.1f}")
+        await self._send_raw(f"<GC:{','.join(vals)}>\n".encode("ascii"))
+
     async def estop(self) -> None:
         self._state = "ESTOPPED"
         self._targets = list(self._angles)

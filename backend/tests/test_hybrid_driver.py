@@ -132,7 +132,7 @@ class FakeSubDriver(ArmDriver):
         )
 
 
-def test_hybrid_routes_arm_to_mega_and_peripherals_to_pi() -> None:
+def test_hybrid_routes_all_actuators_to_mega_and_camera_to_pi() -> None:
     async def _run() -> None:
         mega = FakeSubDriver("serial", "COM3")
         pi = FakeSubDriver("pi_edge", "http://192.168.1.50:8001", with_camera=True)
@@ -149,26 +149,28 @@ def test_hybrid_routes_arm_to_mega_and_peripherals_to_pi() -> None:
         assert pi.connected is True
         assert pi.arm_pwm_history == [False]
 
-        # Arm commands go ONLY to Mega
+        # ALL actuators (arm + conveyor belt + sorting gates) go ONLY to Mega
         await driver.set_joints([100.0, 90.0, 120.0, 45.0, 90.0, 80.0], 60.0)
         await driver.home()
         await driver.sync_joint_config(factory_joints())
-        assert len(mega.joint_calls) == 1
-        assert mega.home_calls == 1
-        assert mega.joint_config_syncs == 1
-        assert pi.joint_calls == []
-        assert pi.home_calls == 0
-        assert pi.joint_config_syncs == 0
-
-        # Conveyor & gate commands go ONLY to Pi
         await driver.set_belt(True, 900, 1)
         await driver.set_gate("red", 65.0)
         await driver.sync_gate_config({"red": {"closed_angle": 5.0}})
-        assert pi.belt_calls == [(True, 900, 1)]
-        assert pi.gate_calls == [("red", 65.0)]
-        assert pi.gate_config_syncs == 1
-        assert mega.belt_calls == []
-        assert mega.gate_calls == []
+
+        assert len(mega.joint_calls) == 1
+        assert mega.home_calls == 1
+        assert mega.joint_config_syncs == 1
+        assert mega.belt_calls == [(True, 900, 1)]
+        assert mega.gate_calls == [("red", 65.0)]
+        assert mega.gate_config_syncs == 1
+
+        # Pi receives ZERO actuator commands (camera-only!)
+        assert pi.joint_calls == []
+        assert pi.home_calls == 0
+        assert pi.joint_config_syncs == 0
+        assert pi.belt_calls == []
+        assert pi.gate_calls == []
+        assert pi.gate_config_syncs == 0
 
         # Telemetry merges Mega arm state + Pi camera/aux status
         tel = driver.get_telemetry()
@@ -221,9 +223,9 @@ def test_hybrid_bt_rejects_same_com_port() -> None:
         )
 
 
-def test_hybrid_estop_stops_both_even_if_one_raises() -> None:
+def test_hybrid_estop_and_reset_route_to_mega() -> None:
     async def _run() -> None:
-        mega = FakeSubDriver("serial", "COM3", fail_estop=True)
+        mega = FakeSubDriver("serial", "COM3")
         pi = FakeSubDriver("pi_bluetooth", "BT:COM5", with_camera=True)
         driver = HybridMegaPiDriver(
             driver_type="mega_pi_bt",
@@ -237,18 +239,17 @@ def test_hybrid_estop_stops_both_even_if_one_raises() -> None:
         await driver.estop()
 
         assert mega.estop_calls == 1
-        assert pi.estop_calls == 1
         assert mega.state == "ESTOPPED"
-        assert pi.state == "ESTOPPED"
+        assert pi.estop_calls == 0
 
         await driver.reset()
         assert mega.reset_calls == 1
-        assert pi.reset_calls == 1
+        assert mega.state == "READY"
 
     asyncio.run(_run())
 
 
-def test_serial_mega_sync_joint_config_encodes_limits_and_inversions() -> None:
+def test_serial_mega_encodes_joint_config_belt_and_gate_frames() -> None:
     async def _run() -> None:
         sent: list[bytes] = []
 
@@ -269,10 +270,18 @@ def test_serial_mega_sync_joint_config_encodes_limits_and_inversions() -> None:
 
         joints = factory_joints()
         await drv.sync_joint_config(joints)
+        await drv.set_belt(True, 950, -1)
+        await drv.set_gate("blue", 65.0)
+        await drv.sync_gate_config(
+            {"red": {"closed_angle": 5.0}, "blue": {"closed_angle": 10.0}, "yellow": {"closed_angle": 0.0}}
+        )
 
         assert sent == [
             b"<L:0.0,180.0,0.0,180.0,0.0,180.0,0.0,180.0,0.0,180.0,75.0,180.0>\n",
             b"<I:0,1,1,1,0,0>\n",
+            b"<B:1,950,-1>\n",
+            b"<G:blue,65.0>\n",
+            b"<GC:5.0,10.0,0.0>\n",
         ]
 
     asyncio.run(_run())
@@ -305,14 +314,15 @@ def test_automation_engine_works_with_hybrid_driver() -> None:
             config=cfg,
         )
         await engine.start()
-        assert pi.belt_calls[-1][0] is True
+        assert mega.belt_calls[-1][0] is True
 
         await engine.handle_detected_bottle("red")
         await asyncio.sleep(0.12)
-        assert ("red", 65.0) in pi.gate_calls
-        assert ("red", 0.0) in pi.gate_calls
+        assert ("red", 65.0) in mega.gate_calls
+        assert ("red", 0.0) in mega.gate_calls
         assert engine.counts["red"] == 1
-        assert mega.joint_calls == []
+        assert pi.belt_calls == []
+        assert pi.gate_calls == []
 
         await engine.stop()
         await driver.disconnect()

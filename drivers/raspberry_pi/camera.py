@@ -26,7 +26,6 @@ class PiCameraStreamer:
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
         self._latest_frame: bytes | None = None
-        self._latest_bgr = None
         self._frame_seq: int = 0
 
     @property
@@ -40,11 +39,6 @@ class PiCameraStreamer:
     def get_latest_frame(self) -> bytes | None:
         with self._lock:
             return self._latest_frame
-
-    def get_latest_bgr(self) -> tuple[object | None, int]:
-        """Return (latest_bgr_numpy_array, seq) for zero-decode on-Pi vision."""
-        with self._lock:
-            return self._latest_bgr, self._frame_seq
 
     def start(self) -> None:
         if self._try_start_picamera2() or self._try_start_opencv():
@@ -122,44 +116,39 @@ class PiCameraStreamer:
         interval = 1.0 / max(1, CAMERA_FPS)
         while self._running:
             t0 = time.monotonic()
-            frame_bytes, frame_bgr = self._grab_frame()
+            frame_bytes = self._grab_jpeg()
             if frame_bytes:
                 with self._lock:
                     self._latest_frame = frame_bytes
-                    if frame_bgr is not None:
-                        self._latest_bgr = frame_bgr
                     self._frame_seq += 1
             elapsed = time.monotonic() - t0
             sleep_time = interval - elapsed
             if sleep_time > 0:
                 time.sleep(sleep_time)
 
-    def _grab_frame(self) -> tuple[bytes | None, object | None]:
+    def _grab_jpeg(self) -> bytes | None:
         if self._backend == "picamera2" and self._picam2 is not None:
             try:
                 from PIL import Image
 
                 arr = self._picam2.capture_array()
-                # Note: Picamera2 'BGR888' stores pixels in [R, G, B] memory order
-                # for PIL, so reverse channels for OpenCV BGR convention.
-                bgr = arr[:, :, ::-1].copy()
                 buf = io.BytesIO()
                 Image.fromarray(arr).save(buf, format="JPEG", quality=CAMERA_JPEG_QUALITY)
-                return buf.getvalue(), bgr
+                return buf.getvalue()
             except Exception as exc:
                 logger.debug("Picamera2 frame capture error: %s", exc)
-                return None, None
+                return None
 
         if self._backend == "opencv" and self._cap is not None and self._cv2 is not None:
             ok, frame = self._cap.read()
             if not ok:
-                return None, None
+                return None
             ok_enc, buf = self._cv2.imencode(
                 ".jpg", frame, [int(self._cv2.IMWRITE_JPEG_QUALITY), CAMERA_JPEG_QUALITY]
             )
-            return (buf.tobytes() if ok_enc else None), frame
+            return buf.tobytes() if ok_enc else None
 
-        return None, None
+        return None
 
     async def mjpeg_generator(
         self,

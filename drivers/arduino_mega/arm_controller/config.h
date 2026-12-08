@@ -33,4 +33,22 @@ constexpr unsigned long SERVO_UPDATE_INTERVAL_MS = 10; // 100 Hz interpolation
 // Frame buffer size for deterministic, heap-free serial parsing
 constexpr size_t RX_BUFFER_SIZE = 128;
 
+// ---------------------------------------------------------------------------
+// Conveyor Belt (TB6600 Stepper Driver) & 3 Sorting Diverter Servos
+// ---------------------------------------------------------------------------
+// Uses hardware Timer 2 via tone() for PUL (zero conflict with Servo.h Timer 5)
+constexpr uint8_t BELT_PUL_PIN = 22;
+constexpr uint8_t BELT_DIR_PIN = 24;
+constexpr uint8_t BELT_ENA_PIN = 26;
+constexpr bool BELT_ENA_ACTIVE_LOW = true;
+constexpr bool BELT_INVERT_DIR = false;
+constexpr unsigned int BELT_MIN_HZ = 100;
+constexpr unsigned int BELT_MAX_HZ = 3000;
+constexpr unsigned int BELT_DEFAULT_HZ = 800;
+
+// 3 Sorting Gate Servos: [0]=Red (Pin 8), [1]=Blue (Pin 9), [2]=Yellow (Pin 10)
+constexpr uint8_t NUM_GATES = 3;
+constexpr uint8_t GATE_PINS[NUM_GATES] = {8, 9, 10};
+constexpr float GATE_CLOSED_ANGLES[NUM_GATES] = {0.0f, 0.0f, 0.0f};
+
 #endif // ARM_CONFIG_H

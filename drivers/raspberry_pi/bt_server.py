@@ -57,22 +57,15 @@ class PiBluetoothServer:
         camera: PiCameraStreamer,
         conveyor: PiConveyorController | None = None,
         channel: int = BT_RFCOMM_CHANNEL,
-        edge_auto=None,
     ) -> None:
         self._controller = controller
         self._camera = camera
         self._conveyor = conveyor
-        self._edge_auto = edge_auto
         self._channel = channel
         self._running = False
         self._server_sock: socket.socket | None = None
         self._accept_thread: threading.Thread | None = None
         self._client_connected = False
-        self._pending_detections: list[str] = []
-
-    def notify_bottle_detected(self, color: str) -> None:
-        if self._client_connected:
-            self._pending_detections.append(color)
 
     @property
     def is_available(self) -> bool:
@@ -225,15 +218,7 @@ class PiBluetoothServer:
                 )
                 return
 
-            # 2. Emit pending local bottle detection events (<DET:color>)
-            while self._pending_detections:
-                color = self._pending_detections.pop(0)
-                try:
-                    send_line(f"<DET:{color}>")
-                except OSError:
-                    return
-
-            # 3. Emit telemetry
+            # 2. Emit 20 Hz telemetry
             if now - last_tel >= tel_interval:
                 last_tel = now
                 tel = self._controller.get_telemetry(self._camera.is_available)
@@ -277,9 +262,6 @@ class PiBluetoothServer:
                 send_line("<OK:H>")
             elif frame == "E":
                 self._controller.estop()
-                if self._edge_auto is not None:
-                    self._edge_auto.running = False
-                    self._edge_auto.phase = "Idle"
                 if self._conveyor is not None:
                     self._conveyor.estop()
                 send_line("<OK:E>")
@@ -314,13 +296,6 @@ class PiBluetoothServer:
                 flags = [p.strip() == "1" for p in frame[2:].split(",")]
                 self._controller.set_inversions(flags)
                 send_line("<OK:I>")
-            elif frame.startswith("BI:") and self._conveyor is not None:
-                # <BI:0|1> invert conveyor belt direction
-                inv = frame[3:].strip() == "1"
-                self._conveyor.set_belt_invert(inv)
-                if self._edge_auto is not None:
-                    self._edge_auto.update_config({"belt_invert": inv})
-                send_line("<OK:BI>")
             elif frame.startswith("AP:"):
                 # <AP:0|1> enable/disable 6 arm servo PWM outputs (0 when Mega drives arm)
                 enabled = frame[3:].strip() != "0"

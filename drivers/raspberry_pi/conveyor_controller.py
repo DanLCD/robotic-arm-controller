@@ -44,7 +44,6 @@ class PiConveyorController:
         self.belt_running: bool = False
         self.belt_speed_hz: int = TB6600_DEFAULT_HZ
         self.belt_direction: int = 1  # 1 = forward, -1 = reverse
-        self.belt_invert: bool = False
         self._closed_angles: dict[str, float] = {
             color: cfg.closed_angle for color, cfg in SORTING_SERVOS.items()
         }
@@ -61,32 +60,18 @@ class PiConveyorController:
                     val = data[color]
                     angle = val["closed_angle"] if isinstance(val, dict) else val
                     self._closed_angles[color] = round(max(0.0, min(180.0, float(angle))), 1)
-            if "belt_invert" in data:
-                self.belt_invert = bool(data["belt_invert"])
-            logger.info(
-                "Loaded persisted Pi gate defaults: %s (belt_invert=%s)",
-                self._closed_angles,
-                self.belt_invert,
-            )
+            logger.info("Loaded persisted Pi gate closed angles: %s", self._closed_angles)
         except Exception as exc:
             logger.warning("Could not load %s (%s); using factory gate defaults.", self._defaults_path, exc)
 
     def _save_gate_defaults(self) -> None:
         try:
-            payload: dict[str, Any] = dict(self._closed_angles)
-            payload["belt_invert"] = self.belt_invert
             self._defaults_path.write_text(
-                json.dumps(payload, indent=2),
+                json.dumps(self._closed_angles, indent=2),
                 encoding="utf-8",
             )
         except Exception as exc:
             logger.warning("Could not persist gate defaults to %s: %s", self._defaults_path, exc)
-
-    def set_belt_invert(self, inverted: bool) -> None:
-        self.belt_invert = bool(inverted)
-        self._save_gate_defaults()
-        self._apply_belt_hw()
-        logger.info("Updated Pi belt_invert=%s", self.belt_invert)
 
     def update_gate_defaults(self, closed_angles: dict[str, float]) -> None:
         """Persist custom closed_angle per gate so the Pi boots straight to the right angles."""
@@ -153,7 +138,6 @@ class PiConveyorController:
             "belt_running": self.belt_running,
             "belt_speed_hz": self.belt_speed_hz,
             "belt_direction": self.belt_direction,
-            "belt_invert": self.belt_invert,
             "gates": dict(self.gates),
             "closed_angles": dict(self._closed_angles),
         }
@@ -165,12 +149,7 @@ class PiConveyorController:
         ena_off = 1 - ena_on
         if self.belt_running:
             self._pi.write(TB6600_ENA_GPIO, ena_on)
-            dir_level = (
-                (1 if self.belt_direction >= 0 else 0)
-                if self.belt_invert
-                else (0 if self.belt_direction >= 0 else 1)
-            )
-            self._pi.write(TB6600_DIR_GPIO, dir_level)
+            self._pi.write(TB6600_DIR_GPIO, 0 if self.belt_direction >= 0 else 1)
             self._pi.set_PWM_frequency(TB6600_PUL_GPIO, self.belt_speed_hz)
             self._pi.set_PWM_dutycycle(TB6600_PUL_GPIO, 128)  # 50% square wave
         else:

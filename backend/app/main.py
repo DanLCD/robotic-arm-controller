@@ -121,7 +121,6 @@ class ArmManager:
             await new_driver.connect()
             try:
                 await new_driver.sync_gate_config(automation.config.gates)
-                await new_driver.sync_belt_invert(automation.config.belt_invert)
             except Exception:
                 pass
 
@@ -244,7 +243,6 @@ class SystemSettingsPayload(BaseModel):
     joints: list[JointConfig]
     gates: dict[BottleColor, GateTimingConfig]
     belt_speed_hz: int
-    belt_invert: bool = False
 
 
 @app.get("/api/settings")
@@ -253,7 +251,6 @@ async def get_system_settings() -> dict[str, Any]:
         "joints": [j.model_dump() for j in DEFAULT_JOINTS],
         "gates": {k: v.model_dump() for k, v in automation.config.gates.items()},
         "belt_speed_hz": automation.config.belt_speed_hz,
-        "belt_invert": automation.config.belt_invert,
     }
 
 
@@ -271,7 +268,6 @@ async def update_system_settings(payload: SystemSettingsPayload) -> dict[str, An
             "joints": [j.model_copy() for j in DEFAULT_JOINTS],
             "gates": payload.gates,
             "belt_speed_hz": payload.belt_speed_hz,
-            "belt_invert": payload.belt_invert,
         }
     )
     automation.update_config(updated_cfg)
@@ -279,8 +275,6 @@ async def update_system_settings(payload: SystemSettingsPayload) -> dict[str, An
     try:
         await manager.driver.sync_joint_config(DEFAULT_JOINTS)
         await manager.driver.sync_gate_config(updated_cfg.gates)
-        await manager.driver.sync_belt_invert(updated_cfg.belt_invert)
-        await automation.sync_edge_config_if_supported()
     except Exception as exc:
         logger.warning("Could not sync settings to active driver: %s", exc)
 
@@ -303,15 +297,12 @@ async def reset_system_settings() -> dict[str, Any]:
             "joints": [j.model_copy() for j in DEFAULT_JOINTS],
             "gates": defaults.gates,
             "belt_speed_hz": defaults.belt_speed_hz,
-            "belt_invert": defaults.belt_invert,
         }
     )
     automation.update_config(updated_cfg)
     try:
         await manager.driver.sync_joint_config(DEFAULT_JOINTS)
         await manager.driver.sync_gate_config(defaults.gates)
-        await manager.driver.sync_belt_invert(defaults.belt_invert)
-        await automation.sync_edge_config_if_supported()
     except Exception:
         pass
     return await get_system_settings()
@@ -325,16 +316,12 @@ async def get_automation_state() -> dict[str, Any]:
 @app.put("/api/automation/config")
 async def update_automation_config(cfg: AutomationConfig) -> dict[str, Any]:
     automation.update_config(cfg)
-    await automation.sync_edge_config_if_supported()
     return automation.get_state()
 
 
 @app.post("/api/automation/start")
 async def start_automation() -> dict[str, Any]:
-    try:
-        await automation.start()
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await automation.start()
     return automation.get_state()
 
 
@@ -347,11 +334,6 @@ async def stop_automation() -> dict[str, Any]:
 @app.post("/api/automation/reset-counts")
 async def reset_automation_counts() -> dict[str, Any]:
     automation.reset_counts()
-    if automation.config.run_on_pi and manager.driver.supports_edge_automation:
-        try:
-            await manager.driver.reset_edge_automation_counts()
-        except Exception:
-            pass
     return automation.get_state()
 
 
