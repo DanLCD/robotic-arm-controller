@@ -32,6 +32,21 @@ BGR_DRAW_COLORS: dict[BottleColor, tuple[int, int, int]] = {
 }
 
 
+def apply_camera_flip(
+    frame_bgr: np.ndarray,
+    flip_h: bool = False,
+    flip_v: bool = False,
+) -> np.ndarray:
+    """Flip a BGR frame horizontally and/or vertically."""
+    if flip_h and flip_v:
+        return cv2.flip(frame_bgr, -1)
+    if flip_h:
+        return cv2.flip(frame_bgr, 1)
+    if flip_v:
+        return cv2.flip(frame_bgr, 0)
+    return frame_bgr
+
+
 def sample_hsv_from_bgr(
     frame_bgr: np.ndarray,
     roi: tuple[float, float, float, float] = (0.25, 0.20, 0.75, 0.80),
@@ -109,10 +124,14 @@ class BottleColorDetector:
         min_area_pct: float = 4.0,
         confirm_frames: int = 4,
         hsv_ranges: dict[BottleColor, HsvRangeList] | None = None,
+        flip_h: bool = False,
+        flip_v: bool = False,
     ) -> None:
         self.roi = roi
         self.min_area_pct = min_area_pct
         self.confirm_frames = confirm_frames
+        self.flip_h = flip_h
+        self.flip_v = flip_v
         self.hsv_ranges: dict[BottleColor, HsvRangeList] = (
             hsv_ranges if hsv_ranges is not None else {k: [list(r) for r in v] for k, v in DEFAULT_HSV_RANGES.items()}
         )
@@ -134,6 +153,8 @@ class BottleColorDetector:
         min_area_pct: float | None = None,
         confirm_frames: int | None = None,
         hsv_ranges: dict[BottleColor, HsvRangeList] | None = None,
+        flip_h: bool | None = None,
+        flip_v: bool | None = None,
     ) -> None:
         if roi is not None:
             self.roi = roi
@@ -143,6 +164,21 @@ class BottleColorDetector:
             self.confirm_frames = max(1, min(30, int(confirm_frames)))
         if hsv_ranges is not None:
             self.hsv_ranges = hsv_ranges
+        if flip_h is not None:
+            self.flip_h = bool(flip_h)
+        if flip_v is not None:
+            self.flip_v = bool(flip_v)
+
+    def flip_jpeg(self, jpeg_bytes: bytes) -> bytes:
+        if not self.flip_h and not self.flip_v:
+            return jpeg_bytes
+        arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
+        frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if frame is None:
+            return jpeg_bytes
+        flipped = apply_camera_flip(frame, self.flip_h, self.flip_v)
+        ok, enc = cv2.imencode(".jpg", flipped, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+        return enc.tobytes() if ok else jpeg_bytes
 
     def detect_bgr(self, frame_bgr: np.ndarray) -> DetectionResult:
         h, w = frame_bgr.shape[:2]
@@ -228,6 +264,7 @@ class BottleColorDetector:
         if frame is None:
             return jpeg_bytes, DetectionResult(None, 0.0, None, None)
 
+        frame = apply_camera_flip(frame, self.flip_h, self.flip_v)
         res = self.detect_bgr(frame)
         h, w = frame.shape[:2]
         x1, y1 = int(self.roi[0] * w), int(self.roi[1] * h)

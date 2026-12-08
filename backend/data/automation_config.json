@@ -8,6 +8,8 @@
     0.75,
     0.8
   ],
+  "camera_flip_h": false,
+  "camera_flip_v": false,
   "min_area_pct": 4.0,
   "confirm_frames": 4,
   "pick_align_delay_s": 0.15,

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Crosshair, RotateCcw, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Crosshair, FlipHorizontal2, FlipVertical2, RotateCcw, X } from 'lucide-react';
 import type { JointConfig } from '../types/arm';
 import type { BottleColor, GateTimingConfig } from '../types/automation';
 
@@ -10,12 +10,16 @@ interface SystemSettings {
   gates: Record<BottleColor, GateTimingConfig>;
   belt_speed_hz: number;
   belt_invert: boolean;
+  camera_roi: number[];
+  camera_flip_h: boolean;
+  camera_flip_v: boolean;
 }
 
 interface SettingsModalProps {
   open: boolean;
   liveAngles: number[];
   connected: boolean;
+  cameraAvailable?: boolean;
   onClose: () => void;
   onSaved: (joints: JointConfig[]) => void;
 }
@@ -30,6 +34,7 @@ export function SettingsModal({
   open,
   liveAngles,
   connected,
+  cameraAvailable = false,
   onClose,
   onSaved,
 }: SettingsModalProps) {
@@ -37,6 +42,16 @@ export function SettingsModal({
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [savedFlip, setSavedFlip] = useState<{ h: boolean; v: boolean }>({ h: false, v: false });
+
+  const roiBoxRef = useRef<HTMLDivElement | null>(null);
+  const camImgRef = useRef<HTMLImageElement | null>(null);
+  const roiDragRef = useRef<{
+    mode: 'move' | 'nw' | 'ne' | 'sw' | 'se';
+    startX: number;
+    startY: number;
+    orig: [number, number, number, number];
+  } | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -48,7 +63,19 @@ export function SettingsModal({
         const res = await fetch(`${API_BASE}/api/settings`);
         if (res.ok && active) {
           const data: SystemSettings = await res.json();
-          setDraft(data);
+          setDraft({
+            ...data,
+            camera_roi:
+              Array.isArray(data.camera_roi) && data.camera_roi.length === 4
+                ? data.camera_roi
+                : [0.25, 0.2, 0.75, 0.8],
+            camera_flip_h: Boolean(data.camera_flip_h),
+            camera_flip_v: Boolean(data.camera_flip_v),
+          });
+          setSavedFlip({
+            h: Boolean(data.camera_flip_h),
+            v: Boolean(data.camera_flip_v),
+          });
         }
       } catch (err) {
         if (active) setError(String(err));
@@ -56,10 +83,99 @@ export function SettingsModal({
     })();
     return () => {
       active = false;
+      if (camImgRef.current) {
+        camImgRef.current.src = '';
+      }
+    };
+  }, [open]);
+
+  // Interactive pointer drag/resize for the camera ROI bounding box
+  useEffect(() => {
+    if (!open) return;
+    const onPointerMove = (e: PointerEvent) => {
+      const drag = roiDragRef.current;
+      const box = roiBoxRef.current;
+      if (!drag || !box) return;
+      const rect = box.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      const dx = (e.clientX - drag.startX) / rect.width;
+      const dy = (e.clientY - drag.startY) / rect.height;
+      let [x1, y1, x2, y2] = drag.orig;
+      const minSize = 0.08;
+
+      if (drag.mode === 'move') {
+        const w = x2 - x1;
+        const h = y2 - y1;
+        x1 = Math.max(0, Math.min(1 - w, x1 + dx));
+        y1 = Math.max(0, Math.min(1 - h, y1 + dy));
+        x2 = x1 + w;
+        y2 = y1 + h;
+      } else {
+        if (drag.mode.includes('w')) x1 = Math.max(0, Math.min(x2 - minSize, x1 + dx));
+        if (drag.mode.includes('e')) x2 = Math.min(1, Math.max(x1 + minSize, x2 + dx));
+        if (drag.mode.includes('n')) y1 = Math.max(0, Math.min(y2 - minSize, y1 + dy));
+        if (drag.mode.includes('s')) y2 = Math.min(1, Math.max(y1 + minSize, y2 + dy));
+      }
+
+      const rounded: [number, number, number, number] = [
+        Math.round(x1 * 1000) / 1000,
+        Math.round(y1 * 1000) / 1000,
+        Math.round(x2 * 1000) / 1000,
+        Math.round(y2 * 1000) / 1000,
+      ];
+      setDirty(true);
+      setDraft((prev) => (prev ? { ...prev, camera_roi: rounded } : prev));
+    };
+
+    const onPointerUp = () => {
+      roiDragRef.current = null;
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
     };
   }, [open]);
 
   if (!open) return null;
+
+  const updateRoiPct = (field: 'x' | 'y' | 'w' | 'h', pct: number) => {
+    if (Number.isNaN(pct)) return;
+    setDirty(true);
+    setDraft((prev) => {
+      if (!prev) return prev;
+      let [x1, y1, x2, y2] = prev.camera_roi;
+      const w = x2 - x1;
+      const h = y2 - y1;
+      const val = Math.max(0, Math.min(100, pct)) / 100;
+      const minSize = 0.08;
+      if (field === 'x') {
+        x1 = Math.max(0, Math.min(1 - w, val));
+        x2 = x1 + w;
+      } else if (field === 'y') {
+        y1 = Math.max(0, Math.min(1 - h, val));
+        y2 = y1 + h;
+      } else if (field === 'w') {
+        const nw = Math.max(minSize, Math.min(1 - x1, val));
+        x2 = x1 + nw;
+      } else if (field === 'h') {
+        const nh = Math.max(minSize, Math.min(1 - y1, val));
+        y2 = y1 + nh;
+      }
+      return {
+        ...prev,
+        camera_roi: [
+          Math.round(x1 * 1000) / 1000,
+          Math.round(y1 * 1000) / 1000,
+          Math.round(x2 * 1000) / 1000,
+          Math.round(y2 * 1000) / 1000,
+        ],
+      };
+    });
+  };
 
   const updateJoint = (
     idx: number,
@@ -485,6 +601,179 @@ export function SettingsModal({
                       Reverse
                     </button>
                   </div>
+                </div>
+              </section>
+
+              {/* Section 4: Camera & Detection Sensor */}
+              <section className="rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] p-3 space-y-3">
+                <div className="flex items-center justify-between text-xs">
+                  <div>
+                    <h3 className="font-medium text-[#ededed]">Camera &amp; detection sensor</h3>
+                    <p className="text-[#85858b]">
+                      Drag or resize the amber bounding box and configure image orientation
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDirty(true);
+                      setDraft((prev) =>
+                        prev ? { ...prev, camera_roi: [0.25, 0.2, 0.75, 0.8] } : prev
+                      );
+                    }}
+                    className="h-7 rounded-md border border-[rgba(237,237,237,0.12)] bg-[#19191b] px-2.5 text-xs text-[#a1a1a6] transition-colors duration-150 hover:text-[#ededed]"
+                  >
+                    Center box
+                  </button>
+                </div>
+
+                {/* Interactive 4:3 Sensor Bounding Box Canvas */}
+                {(() => {
+                  const [x1, y1, x2, y2] = draft.camera_roi;
+                  // Backend stream already has savedFlip applied; preview delta flip live via CSS
+                  const previewFlipX = draft.camera_flip_h !== savedFlip.h;
+                  const previewFlipY = draft.camera_flip_v !== savedFlip.v;
+                  const startRoiDrag =
+                    (mode: 'move' | 'nw' | 'ne' | 'sw' | 'se') =>
+                    (e: React.PointerEvent) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      roiDragRef.current = {
+                        mode,
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        orig: [x1, y1, x2, y2],
+                      };
+                    };
+
+                  return (
+                    <div
+                      ref={roiBoxRef}
+                      className="relative mx-auto aspect-[4/3] w-full max-w-[440px] select-none overflow-hidden rounded-lg border border-[rgba(237,237,237,0.12)] bg-[#0f0f10]"
+                    >
+                      {cameraAvailable ? (
+                        <img
+                          ref={camImgRef}
+                          src="/api/camera/stream"
+                          alt="Camera sensor preview"
+                          draggable={false}
+                          style={{
+                            transform: `scale(${previewFlipX ? -1 : 1}, ${previewFlipY ? -1 : 1})`,
+                          }}
+                          className="h-full w-full object-fill pointer-events-none"
+                        />
+                      ) : (
+                        <div className="flex h-full w-full items-center justify-center bg-[radial-gradient(rgba(237,237,237,0.08)_1px,transparent_1px)] [background-size:18px_18px] text-xs text-[#85858b]">
+                          Camera offline — adjust sensor region freely
+                        </div>
+                      )}
+
+                      {/* Draggable & Resizable ROI Overlay */}
+                      <div
+                        onPointerDown={startRoiDrag('move')}
+                        style={{
+                          left: `${x1 * 100}%`,
+                          top: `${y1 * 100}%`,
+                          width: `${(x2 - x1) * 100}%`,
+                          height: `${(y2 - y1) * 100}%`,
+                        }}
+                        className="absolute cursor-move border-2 border-[#e5a93c] bg-[#e5a93c]/10 shadow-[0_0_0_9999px_rgba(0,0,0,0.45)]"
+                      >
+                        {/* Inner 50% color sample guide */}
+                        <div className="pointer-events-none absolute inset-[25%] border border-dashed border-[#ededed]/40" />
+
+                        {/* 4 Corner Resize Handles */}
+                        <div
+                          onPointerDown={startRoiDrag('nw')}
+                          className="absolute -left-1.5 -top-1.5 h-3 w-3 cursor-nwse-resize rounded-sm border border-[#141415] bg-[#e5a93c]"
+                        />
+                        <div
+                          onPointerDown={startRoiDrag('ne')}
+                          className="absolute -right-1.5 -top-1.5 h-3 w-3 cursor-nesw-resize rounded-sm border border-[#141415] bg-[#e5a93c]"
+                        />
+                        <div
+                          onPointerDown={startRoiDrag('sw')}
+                          className="absolute -bottom-1.5 -left-1.5 h-3 w-3 cursor-nesw-resize rounded-sm border border-[#141415] bg-[#e5a93c]"
+                        />
+                        <div
+                          onPointerDown={startRoiDrag('se')}
+                          className="absolute -bottom-1.5 -right-1.5 h-3 w-3 cursor-nwse-resize rounded-sm border border-[#141415] bg-[#e5a93c]"
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Numeric ROI Coordinates */}
+                <div className="grid grid-cols-4 gap-2 text-xs">
+                  {(
+                    [
+                      { label: 'X %', field: 'x' as const, val: Math.round(draft.camera_roi[0] * 100) },
+                      { label: 'Y %', field: 'y' as const, val: Math.round(draft.camera_roi[1] * 100) },
+                      {
+                        label: 'W %',
+                        field: 'w' as const,
+                        val: Math.round((draft.camera_roi[2] - draft.camera_roi[0]) * 100),
+                      },
+                      {
+                        label: 'H %',
+                        field: 'h' as const,
+                        val: Math.round((draft.camera_roi[3] - draft.camera_roi[1]) * 100),
+                      },
+                    ]
+                  ).map((item) => (
+                    <label
+                      key={item.field}
+                      className="flex items-center justify-between gap-1 text-[#85858b]"
+                    >
+                      <span>{item.label}</span>
+                      <input
+                        type="number"
+                        min={item.field === 'w' || item.field === 'h' ? 8 : 0}
+                        max={100}
+                        step={1}
+                        value={item.val}
+                        onChange={(e) => updateRoiPct(item.field, Number(e.target.value))}
+                        aria-label={`Camera ROI ${item.label}`}
+                        className="h-7 w-14 rounded border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-1.5 text-right font-mono tabular-nums text-[#ededed]"
+                      />
+                    </label>
+                  ))}
+                </div>
+
+                {/* Flip Horizontal / Vertical Toggles */}
+                <div className="flex flex-wrap items-center gap-4 border-t border-[rgba(237,237,237,0.06)] pt-2.5 text-xs">
+                  <label className="flex cursor-pointer items-center gap-2 text-[#a1a1a6] hover:text-[#ededed]">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.camera_flip_h)}
+                      onChange={(e) => {
+                        setDirty(true);
+                        setDraft((prev) =>
+                          prev ? { ...prev, camera_flip_h: e.target.checked } : prev
+                        );
+                      }}
+                      className="h-3.5 w-3.5 rounded accent-[#e5a93c]"
+                    />
+                    <FlipHorizontal2 size={14} strokeWidth={1.5} className="text-[#85858b]" />
+                    Flip horizontally
+                  </label>
+
+                  <label className="flex cursor-pointer items-center gap-2 text-[#a1a1a6] hover:text-[#ededed]">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.camera_flip_v)}
+                      onChange={(e) => {
+                        setDirty(true);
+                        setDraft((prev) =>
+                          prev ? { ...prev, camera_flip_v: e.target.checked } : prev
+                        );
+                      }}
+                      className="h-3.5 w-3.5 rounded accent-[#e5a93c]"
+                    />
+                    <FlipVertical2 size={14} strokeWidth={1.5} className="text-[#85858b]" />
+                    Flip vertically
+                  </label>
                 </div>
               </section>
             </>

@@ -279,6 +279,7 @@ export function App() {
         open={settingsOpen}
         liveAngles={liveAngles}
         connected={connected}
+        cameraAvailable={telemetry?.camera_available ?? false}
         onClose={() => setSettingsOpen(false)}
         onSaved={(updatedJoints) => {
           setJoints(updatedJoints);

@@ -17,6 +17,7 @@ from app.drivers.base import ArmDriver, CameraStreamProvider
 from app.vision.color_detector import (
     DEFAULT_HSV_RANGES,
     BottleColorDetector,
+    apply_camera_flip,
     sample_hsv_from_bgr,
 )
 
@@ -40,6 +41,8 @@ class AutomationEngine:
             min_area_pct=self.config.min_area_pct,
             confirm_frames=self.config.confirm_frames,
             hsv_ranges=self.config.hsv_ranges,
+            flip_h=self.config.camera_flip_h,
+            flip_v=self.config.camera_flip_v,
         )
 
         self.running: bool = False
@@ -77,6 +80,8 @@ class AutomationEngine:
             min_area_pct=new_cfg.min_area_pct,
             confirm_frames=new_cfg.confirm_frames,
             hsv_ranges=new_cfg.hsv_ranges,
+            flip_h=new_cfg.camera_flip_h,
+            flip_v=new_cfg.camera_flip_v,
         )
         save_automation_config(new_cfg)
         return self.config
@@ -125,6 +130,7 @@ class AutomationEngine:
         if frame is None:
             raise RuntimeError("Could not decode camera frame")
 
+        frame = apply_camera_flip(frame, self.config.camera_flip_h, self.config.camera_flip_v)
         sampled = sample_hsv_from_bgr(frame, roi=tuple(self.config.roi))  # type: ignore[arg-type]
         self.config.hsv_ranges[color] = sampled
         self.detector.update_params(hsv_ranges=self.config.hsv_ranges)

@@ -276,3 +276,54 @@ def test_arm_sequence_custom_order_delay_teach_and_color_filter() -> None:
         await driver.disconnect()
 
     asyncio.run(_run())
+
+
+def test_camera_flip_and_roi_settings_apply_to_detection_and_feed() -> None:
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    # Place a red bottle on the LEFT side (x = 10..90 of 320px)
+    frame = np.full((240, 320, 3), (20, 20, 20), dtype=np.uint8)
+    cv2.rectangle(frame, (10, 60), (90, 180), (20, 20, 230), -1)
+    ok, enc = cv2.imencode(".jpg", frame)
+    assert ok
+    raw_jpeg = enc.tobytes()
+
+    # ROI on the RIGHT side (0.65..0.98): without flip_h, bottle is NOT detected
+    det_normal = BottleColorDetector(roi=(0.65, 0.2, 0.98, 0.8), confirm_frames=1, flip_h=False)
+    _, res_normal = det_normal.annotate_jpeg(raw_jpeg)
+    assert res_normal.color is None
+
+    # With flip_h=True, the left-side bottle mirrors into the right-side ROI and IS detected!
+    det_flipped = BottleColorDetector(roi=(0.65, 0.2, 0.98, 0.8), confirm_frames=1, flip_h=True)
+    _, res_flipped = det_flipped.annotate_jpeg(raw_jpeg)
+    assert res_flipped.color == "red"
+
+    # flip_jpeg() mirrors pixel content horizontally
+    flipped_bytes = det_flipped.flip_jpeg(raw_jpeg)
+    decoded = cv2.imdecode(np.frombuffer(flipped_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+    assert decoded is not None
+    # Right side (x=270, y=120) should now be bright red (R > 180, B < 60)
+    b, g, r = decoded[120, 270]
+    assert int(r) > 180 and int(b) < 60
+
+    # Verify /api/settings persists camera_roi, camera_flip_h, camera_flip_v and resets cleanly
+    with TestClient(app) as client:
+        cur = client.get("/api/settings").json()
+        payload = {
+            **cur,
+            "camera_roi": [0.1, 0.15, 0.6, 0.85],
+            "camera_flip_h": True,
+            "camera_flip_v": True,
+        }
+        res = client.put("/api/settings", json=payload)
+        assert res.status_code == 200
+        saved = res.json()
+        assert saved["camera_roi"] == [0.1, 0.15, 0.6, 0.85]
+        assert saved["camera_flip_h"] is True
+        assert saved["camera_flip_v"] is True
+
+        reset = client.post("/api/settings/reset").json()
+        assert reset["camera_roi"] == [0.25, 0.2, 0.75, 0.8]
+        assert reset["camera_flip_h"] is False
+        assert reset["camera_flip_v"] is False

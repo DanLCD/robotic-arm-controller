@@ -244,6 +244,9 @@ class SystemSettingsPayload(BaseModel):
     gates: dict[BottleColor, GateTimingConfig]
     belt_speed_hz: int
     belt_invert: bool = False
+    camera_roi: list[float] | None = None
+    camera_flip_h: bool = False
+    camera_flip_v: bool = False
 
 
 @app.get("/api/settings")
@@ -253,6 +256,9 @@ async def get_system_settings() -> dict[str, Any]:
         "gates": {k: v.model_dump() for k, v in automation.config.gates.items()},
         "belt_speed_hz": automation.config.belt_speed_hz,
         "belt_invert": automation.config.belt_invert,
+        "camera_roi": list(automation.config.roi),
+        "camera_flip_h": automation.config.camera_flip_h,
+        "camera_flip_v": automation.config.camera_flip_v,
     }
 
 
@@ -265,12 +271,25 @@ async def update_system_settings(payload: SystemSettingsPayload) -> dict[str, An
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    next_roi = list(automation.config.roi)
+    if payload.camera_roi is not None:
+        if len(payload.camera_roi) != 4:
+            raise HTTPException(status_code=400, detail="camera_roi must have 4 values [x1, y1, x2, y2]")
+        x1 = max(0.0, min(0.95, round(float(payload.camera_roi[0]), 3)))
+        y1 = max(0.0, min(0.95, round(float(payload.camera_roi[1]), 3)))
+        x2 = max(x1 + 0.05, min(1.0, round(float(payload.camera_roi[2]), 3)))
+        y2 = max(y1 + 0.05, min(1.0, round(float(payload.camera_roi[3]), 3)))
+        next_roi = [x1, y1, x2, y2]
+
     updated_cfg = automation.config.model_copy(
         update={
             "joints": [j.model_copy() for j in DEFAULT_JOINTS],
             "gates": payload.gates,
             "belt_speed_hz": payload.belt_speed_hz,
             "belt_invert": payload.belt_invert,
+            "roi": next_roi,
+            "camera_flip_h": payload.camera_flip_h,
+            "camera_flip_v": payload.camera_flip_v,
         }
     )
     automation.update_config(updated_cfg)
@@ -301,6 +320,9 @@ async def reset_system_settings() -> dict[str, Any]:
             "gates": defaults.gates,
             "belt_speed_hz": defaults.belt_speed_hz,
             "belt_invert": defaults.belt_invert,
+            "roi": list(defaults.roi),
+            "camera_flip_h": defaults.camera_flip_h,
+            "camera_flip_v": defaults.camera_flip_v,
         }
     )
     automation.update_config(updated_cfg)
@@ -420,7 +442,8 @@ async def get_camera_stream(
             async for chunk in stream:
                 if await request.is_disconnected():
                     break
-                if not annotated and mask_color is None:
+                needs_flip = automation.config.camera_flip_h or automation.config.camera_flip_v
+                if not annotated and mask_color is None and not needs_flip:
                     yield chunk
                     continue
 
@@ -436,16 +459,19 @@ async def get_camera_stream(
                         break
                     jpeg_bytes = buf[soi : eoi + 2]
                     buf = buf[eoi + 2 :]
-                    status_label = (
-                        f"Mask: {mask_color}"
-                        if mask_color
-                        else f"{automation.config.mode} | {automation.phase}"
-                    )
-                    out_jpeg, _ = automation.detector.annotate_jpeg(
-                        jpeg_bytes,
-                        status_text=status_label,
-                        mask_color=mask_color,
-                    )
+                    if not annotated and mask_color is None:
+                        out_jpeg = automation.detector.flip_jpeg(jpeg_bytes)
+                    else:
+                        status_label = (
+                            f"Mask: {mask_color}"
+                            if mask_color
+                            else f"{automation.config.mode} | {automation.phase}"
+                        )
+                        out_jpeg, _ = automation.detector.annotate_jpeg(
+                            jpeg_bytes,
+                            status_text=status_label,
+                            mask_color=mask_color,
+                        )
                     yield (
                         b"--frame\r\n"
                         b"Content-Type: image/jpeg\r\n"

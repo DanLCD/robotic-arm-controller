@@ -30,6 +30,8 @@ export interface AutomationConfig {
   belt_speed_hz: number;
   belt_invert?: boolean;
   roi: number[];
+  camera_flip_h?: boolean;
+  camera_flip_v?: boolean;
   min_area_pct: number;
   confirm_frames: number;
   pick_align_delay_s: number;
