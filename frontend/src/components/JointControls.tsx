@@ -1,4 +1,5 @@
 import { DEFAULT_JOINTS, type ArmState, type JointConfig } from '../types/arm';
+import { ArmSlider, InlineNumericValue } from './ArmSlider';
 
 interface JointControlsProps {
   joints?: JointConfig[];
@@ -45,21 +46,30 @@ export function JointControls({
 
       {/* Motion Speed Control */}
       <div className="mb-3 shrink-0 rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-3 py-2">
-        <div className="mb-1 flex items-center justify-between text-xs">
+        <div className="mb-0.5 flex items-center justify-between text-xs">
           <span className="text-[#a1a1a6]">Motion speed</span>
-          <span className="font-mono tabular-nums text-[#ededed]">
-            {speedDps.toFixed(0)} °/s
-          </span>
+          <InlineNumericValue
+            value={speedDps}
+            min={5}
+            max={180}
+            step={1}
+            decimals={0}
+            unit="°/s"
+            unitGap
+            disabled={locked}
+            ariaLabel="Motion speed"
+            className="text-[#ededed]"
+            onCommit={onSpeedChange}
+          />
         </div>
-        <input
-          type="range"
+        <ArmSlider
           min={5}
           max={180}
           step={1}
           value={speedDps}
           disabled={locked}
-          onChange={(e) => onSpeedChange(Number(e.target.value))}
-          className="arm-slider w-full"
+          ariaLabel="Motion speed (5 to 180 degrees per second)"
+          onChange={onSpeedChange}
         />
       </div>
 
@@ -77,16 +87,13 @@ export function JointControls({
         {joints.map((joint, idx) => {
           const targetVal = angles[idx] ?? joint.home_angle;
           const liveVal = liveAngles[idx] ?? joint.home_angle;
-          const range = joint.max_angle - joint.min_angle;
-          const homePct =
-            range > 0 ? ((joint.home_angle - joint.min_angle) / range) * 100 : 50;
 
           return (
             <div
               key={joint.id}
               className="flex flex-col justify-center border-t border-[rgba(237,237,237,0.06)] pt-2 first:border-t-0 first:pt-0"
             >
-              <div className="mb-1 flex items-center justify-between text-xs">
+              <div className="mb-0.5 flex items-center justify-between text-xs">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="inline-flex h-5 w-7 shrink-0 items-center justify-center rounded-[4px] border border-[rgba(237,237,237,0.08)] bg-[#232325] font-mono text-xs text-[#a1a1a6]">
                     J{joint.id}
@@ -100,32 +107,35 @@ export function JointControls({
                   <span className="w-14 text-right text-[#a1a1a6]">
                     {liveVal.toFixed(1)}°
                   </span>
-                  <span className="w-14 text-right text-[#ededed]">
-                    {targetVal.toFixed(1)}°
-                  </span>
+                  <div className="flex w-14 justify-end">
+                    <InlineNumericValue
+                      value={targetVal}
+                      min={joint.min_angle}
+                      max={joint.max_angle}
+                      step={0.5}
+                      decimals={1}
+                      unit="°"
+                      disabled={locked}
+                      ariaLabel={`${joint.name} target angle`}
+                      className="text-[#ededed]"
+                      onCommit={(v) => onAngleChange(idx, v)}
+                    />
+                  </div>
                 </div>
               </div>
 
-              {/* Slider track with machined home-position tick mark */}
-              <div className="relative flex items-center py-1">
-                <span
-                  aria-hidden="true"
-                  title={`Home: ${joint.home_angle}°`}
-                  style={{ left: `${homePct}%` }}
-                  className="pointer-events-none absolute top-0 bottom-0 w-px bg-[rgba(237,237,237,0.22)]"
-                />
-                <input
-                  type="range"
-                  min={joint.min_angle}
-                  max={joint.max_angle}
-                  step={1}
-                  value={targetVal}
-                  disabled={locked}
-                  aria-label={`${joint.name} angle (${joint.min_angle}° to ${joint.max_angle}°)`}
-                  onChange={(e) => onAngleChange(idx, Number(e.target.value))}
-                  className="arm-slider relative z-10 w-full"
-                />
-              </div>
+              {/* Touchpad-friendly full-bar slider with home-position tick mark */}
+              <ArmSlider
+                min={joint.min_angle}
+                max={joint.max_angle}
+                step={1}
+                value={targetVal}
+                markerValue={joint.home_angle}
+                markerTitle={`Home: ${joint.home_angle}°`}
+                disabled={locked}
+                ariaLabel={`${joint.name} angle (${joint.min_angle}° to ${joint.max_angle}°)`}
+                onChange={(v) => onAngleChange(idx, v)}
+              />
             </div>
           );
         })}

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Pipette, RefreshCw, RotateCcw, VideoOff, X } from 'lucide-react';
 import type { AutomationConfig, AutomationState, BottleColor } from '../types/automation';
+import { ArmSlider, InlineNumericValue } from './ArmSlider';
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? '';
 
@@ -376,25 +377,45 @@ export function ColorCalibrationModal({
                       { label: 'Val', idx: 2 as const, max: 255 },
                     ]
                   ).map((ch) => (
-                    <div key={ch.label} className="grid grid-cols-[36px_1fr_1fr] items-center gap-2 text-xs">
+                    <div key={ch.label} className="grid grid-cols-[32px_28px_1fr_1fr_28px] items-center gap-1.5 text-xs">
                       <span className="font-mono text-[#85858b]">{ch.label}</span>
-                      <input
-                        type="range"
-                        min={0}
-                        max={ch.max}
+                      <InlineNumericValue
                         value={rng[0][ch.idx]}
-                        onChange={(e) => updateHsvValue(rIdx, 0, ch.idx, Number(e.target.value))}
-                        aria-label={`${ch.label} min`}
-                        className="arm-slider w-full"
-                      />
-                      <input
-                        type="range"
                         min={0}
                         max={ch.max}
+                        step={1}
+                        decimals={0}
+                        ariaLabel={`${ch.label} min`}
+                        className="text-[11px] text-[#a1a1a6]"
+                        onCommit={(v) => updateHsvValue(rIdx, 0, ch.idx, v)}
+                      />
+                      <ArmSlider
+                        size="compact"
+                        min={0}
+                        max={ch.max}
+                        step={1}
+                        value={rng[0][ch.idx]}
+                        ariaLabel={`${ch.label} min`}
+                        onChange={(v) => updateHsvValue(rIdx, 0, ch.idx, v)}
+                      />
+                      <ArmSlider
+                        size="compact"
+                        min={0}
+                        max={ch.max}
+                        step={1}
                         value={rng[1][ch.idx]}
-                        onChange={(e) => updateHsvValue(rIdx, 1, ch.idx, Number(e.target.value))}
-                        aria-label={`${ch.label} max`}
-                        className="arm-slider w-full"
+                        ariaLabel={`${ch.label} max`}
+                        onChange={(v) => updateHsvValue(rIdx, 1, ch.idx, v)}
+                      />
+                      <InlineNumericValue
+                        value={rng[1][ch.idx]}
+                        min={0}
+                        max={ch.max}
+                        step={1}
+                        decimals={0}
+                        ariaLabel={`${ch.label} max`}
+                        className="text-[11px] text-[#a1a1a6]"
+                        onCommit={(v) => updateHsvValue(rIdx, 1, ch.idx, v)}
                       />
                     </div>
                   ))}

@@ -21,6 +21,7 @@ import type {
   BottleColor,
   PoseColorFilter,
 } from '../types/automation';
+import { ArmSlider, InlineNumericValue } from './ArmSlider';
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? '';
 
@@ -323,23 +324,45 @@ export function AutomationPanel({
       <div className="rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] p-3 space-y-2">
         <div className="flex items-center justify-between text-xs">
           <span className="text-[#a1a1a6]">Conveyor belt</span>
-          <span className="font-mono tabular-nums text-[#ededed]">{cfg.belt_speed_hz} Hz</span>
+          <InlineNumericValue
+            value={cfg.belt_speed_hz}
+            min={100}
+            max={3000}
+            step={50}
+            decimals={0}
+            unit="Hz"
+            unitGap
+            disabled={disabled}
+            ariaLabel="Conveyor belt frequency"
+            className="text-[#ededed]"
+            onCommit={(hz) => {
+              setState((prev) =>
+                prev ? { ...prev, config: { ...prev.config, belt_speed_hz: hz } } : prev
+              );
+              void callApi('/api/automation/belt', {
+                method: 'POST',
+                body: JSON.stringify({
+                  running: state.belt_running,
+                  speed_hz: hz,
+                  direction: state.belt_direction,
+                }),
+              });
+            }}
+          />
         </div>
-        <input
-          type="range"
+        <ArmSlider
           min={100}
           max={3000}
           step={50}
           value={cfg.belt_speed_hz}
           disabled={disabled}
-          onChange={(e) => {
-            const hz = Number(e.target.value);
+          ariaLabel="Conveyor belt frequency (100 to 3000 Hz)"
+          onChange={(hz) => {
             setState((prev) =>
               prev ? { ...prev, config: { ...prev.config, belt_speed_hz: hz } } : prev
             );
           }}
-          onMouseUp={(e) => {
-            const hz = Number((e.target as HTMLInputElement).value);
+          onCommit={(hz) => {
             void callApi('/api/automation/belt', {
               method: 'POST',
               body: JSON.stringify({
@@ -349,7 +372,6 @@ export function AutomationPanel({
               }),
             });
           }}
-          className="arm-slider w-full"
         />
         <div className="grid grid-cols-3 gap-1.5 pt-1">
           <button

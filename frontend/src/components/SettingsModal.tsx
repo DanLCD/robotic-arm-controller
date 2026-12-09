@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Crosshair, FlipHorizontal2, FlipVertical2, RotateCcw, X } from 'lucide-react';
 import type { JointConfig } from '../types/arm';
 import type { BottleColor, GateTimingConfig } from '../types/automation';
+import { ArmSlider } from './ArmSlider';
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? '';
 
@@ -552,19 +553,16 @@ export function SettingsModal({
                     <span className="text-[#85858b]">Hz</span>
                   </div>
                 </div>
-                <input
-                  type="range"
+                <ArmSlider
                   min={100}
                   max={3000}
                   step={50}
                   value={Math.max(100, Math.min(3000, draft.belt_speed_hz))}
-                  onChange={(e) => {
+                  ariaLabel="Default belt frequency (100 to 3000 Hz)"
+                  onChange={(hz) => {
                     setDirty(true);
-                    setDraft((prev) =>
-                      prev ? { ...prev, belt_speed_hz: Number(e.target.value) } : prev
-                    );
+                    setDraft((prev) => (prev ? { ...prev, belt_speed_hz: hz } : prev));
                   }}
-                  className="arm-slider w-full"
                 />
                 <div className="mt-3 flex items-center justify-between gap-2 text-xs">
                   <div>
