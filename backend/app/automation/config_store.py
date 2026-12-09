@@ -40,6 +40,7 @@ class ArmPoseStep(BaseModel):
     name: str
     angles: list[float] = Field(..., min_length=6, max_length=6)
     color: PoseColorFilter = "all"
+    delay_after_s: float = Field(default=0.0, ge=0.0, le=15.0)
 
 
 def default_arm_sequence() -> list[ArmPoseStep]:

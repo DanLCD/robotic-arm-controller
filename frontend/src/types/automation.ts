@@ -7,6 +7,7 @@ export interface ArmPoseStep {
   name: string;
   angles: number[];
   color: PoseColorFilter;
+  delay_after_s?: number;
 }
 
 export interface GateTimingConfig {

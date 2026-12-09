@@ -106,7 +106,8 @@
         90.0,
         75.0
       ],
-      "color": "all"
+      "color": "all",
+      "delay_after_s": 0.0
     },
     {
       "id": "pick_grasp",
@@ -119,7 +120,8 @@
         90.0,
         180.0
       ],
-      "color": "all"
+      "color": "all",
+      "delay_after_s": 0.0
     },
     {
       "id": "safe_lift",
@@ -132,7 +134,8 @@
         90.0,
         180.0
       ],
-      "color": "all"
+      "color": "all",
+      "delay_after_s": 0.0
     },
     {
       "id": "drop_red",
@@ -145,7 +148,8 @@
         90.0,
         75.0
       ],
-      "color": "red"
+      "color": "red",
+      "delay_after_s": 0.0
     },
     {
       "id": "drop_blue",
@@ -158,7 +162,8 @@
         90.0,
         75.0
       ],
-      "color": "blue"
+      "color": "blue",
+      "delay_after_s": 0.0
     },
     {
       "id": "drop_yellow",
@@ -171,7 +176,8 @@
         90.0,
         75.0
       ],
-      "color": "yellow"
+      "color": "yellow",
+      "delay_after_s": 0.0
     }
   ],
   "joints": [

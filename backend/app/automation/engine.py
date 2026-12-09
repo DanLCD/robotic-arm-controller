@@ -371,6 +371,9 @@ class AutomationEngine:
                     return
                 self.phase = f"{step.name} ({color})"
                 await self._move_and_wait(list(step.angles))
+                if step.delay_after_s > 0 and self.running:
+                    self.phase = f"Holding {step.delay_after_s:.1f}s ({step.name})"
+                    await asyncio.sleep(step.delay_after_s)
 
             self.phase = "Returning home"
             await self._move_and_wait(list(self.config.arm_home_pose))

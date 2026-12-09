@@ -429,3 +429,52 @@ def test_arm_pick_queues_multiple_bottles_and_pauses_timers_while_belt_stopped()
         await driver.disconnect()
 
     asyncio.run(_run())
+
+
+def test_arm_sequence_respects_custom_speed_and_per_pose_delay() -> None:
+    import time
+    from app.automation.config_store import ArmPoseStep
+
+    async def _run() -> None:
+        recorded_speeds: list[float] = []
+
+        class SpeedRecordingMock(MockArmDriver):
+            async def set_joints(self, angles: list[float], speed_dps: float) -> None:
+                recorded_speeds.append(speed_dps)
+                await super().set_joints(angles, speed_dps)
+
+        driver = SpeedRecordingMock()
+        await driver.connect()
+
+        seq = [
+            ArmPoseStep(id="p1", name="Step 1", angles=[90.0, 130.0, 180.0, 0.0, 90.0, 80.0], color="all", delay_after_s=0.18),
+            ArmPoseStep(id="p2", name="Step 2", angles=[90.0, 130.0, 180.0, 0.0, 90.0, 75.0], color="all"),  # defaults to 0.0
+        ]
+        assert seq[1].delay_after_s == 0.0
+
+        cfg = AutomationConfig(
+            mode="arm_pick",
+            pick_align_delay_s=0.0,
+            arm_speed_dps=125.0,
+            arm_sequence=seq,
+        )
+        engine = AutomationEngine(get_driver=lambda: driver, get_camera=lambda: None, config=cfg)
+        await engine.start()
+        recorded_speeds.clear()
+
+        t0 = time.monotonic()
+        await engine.handle_detected_bottle("red")
+        for _ in range(80):
+            if engine.counts["red"] == 1:
+                break
+            await asyncio.sleep(0.05)
+        elapsed = time.monotonic() - t0
+
+        assert engine.counts["red"] == 1
+        assert elapsed >= 0.17  # respected p1's delay_after_s=0.18s
+        assert recorded_speeds and all(s == 125.0 for s in recorded_speeds)
+
+        await engine.stop()
+        await driver.disconnect()
+
+    asyncio.run(_run())

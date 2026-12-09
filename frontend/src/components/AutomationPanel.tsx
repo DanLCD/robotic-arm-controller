@@ -167,8 +167,17 @@ export function AutomationPanel({
       name: `Pose ${armSequence.length + 1}`,
       angles,
       color: 'all',
+      delay_after_s: 0,
     };
     updateArmSequence([...armSequence, newStep]);
+  };
+
+  const handlePoseDelayChange = (id: string, rawVal: number) => {
+    if (Number.isNaN(rawVal)) return;
+    const clamped = Math.round(Math.max(0, Math.min(15, rawVal)) * 10) / 10;
+    updateArmSequence(
+      armSequence.map((s) => (s.id === id ? { ...s, delay_after_s: clamped } : s))
+    );
   };
 
   const handleMovePose = (fromIdx: number, toIdx: number) => {
@@ -470,47 +479,87 @@ export function AutomationPanel({
         </div>
       ) : (
         <div className="rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] p-3 space-y-2.5">
-          {/* Configurable Pre-Action Delay */}
-          <div className="flex items-center justify-between gap-2 text-xs">
-            <label htmlFor="arm-pre-action-delay" className="text-[#a1a1a6]">
-              Delay before acting (s)
+          {/* Configurable Pre-Action Delay & Sequence Motion Speed */}
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <label
+              htmlFor="arm-pre-action-delay"
+              className="flex items-center justify-between gap-1 text-[#a1a1a6]"
+            >
+              <span>Delay (s)</span>
+              <input
+                id="arm-pre-action-delay"
+                type="number"
+                step={0.1}
+                min={0}
+                max={30}
+                disabled={state.running}
+                value={cfg.pick_align_delay_s}
+                onChange={(e) => {
+                  const v = parseFloat(e.target.value);
+                  if (!Number.isNaN(v)) {
+                    const clamped = Math.max(0, Math.min(30, v));
+                    setState((prev) =>
+                      prev
+                        ? { ...prev, config: { ...prev.config, pick_align_delay_s: clamped } }
+                        : prev
+                    );
+                    saveConfig({ ...cfg, pick_align_delay_s: clamped });
+                  }
+                }}
+                aria-label="Delay before acting in seconds"
+                title="Delay before acting after bottle detection (seconds)"
+                className="h-7 w-14 rounded border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-1.5 text-right font-mono tabular-nums text-[#ededed] disabled:opacity-50"
+              />
             </label>
-            <input
-              id="arm-pre-action-delay"
-              type="number"
-              step={0.1}
-              min={0}
-              max={30}
-              disabled={state.running}
-              value={cfg.pick_align_delay_s}
-              onChange={(e) => {
-                const v = parseFloat(e.target.value);
-                if (!Number.isNaN(v)) {
-                  const clamped = Math.max(0, Math.min(30, v));
-                  setState((prev) =>
-                    prev
-                      ? { ...prev, config: { ...prev.config, pick_align_delay_s: clamped } }
-                      : prev
-                  );
-                  saveConfig({ ...cfg, pick_align_delay_s: clamped });
-                }
-              }}
-              aria-label="Delay before acting in seconds"
-              className="h-7 w-16 rounded border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-2 text-right font-mono tabular-nums text-[#ededed] disabled:opacity-50"
-            />
+
+            <label
+              htmlFor="arm-sequence-speed"
+              className="flex items-center justify-between gap-1 text-[#a1a1a6]"
+            >
+              <span>Speed (°/s)</span>
+              <input
+                id="arm-sequence-speed"
+                type="number"
+                step={5}
+                min={10}
+                max={180}
+                disabled={state.running}
+                value={cfg.arm_speed_dps}
+                onChange={(e) => {
+                  const v = parseFloat(e.target.value);
+                  if (!Number.isNaN(v)) {
+                    const clamped = Math.max(10, Math.min(180, v));
+                    setState((prev) =>
+                      prev
+                        ? { ...prev, config: { ...prev.config, arm_speed_dps: clamped } }
+                        : prev
+                    );
+                    saveConfig({ ...cfg, arm_speed_dps: clamped });
+                  }
+                }}
+                aria-label="Sequence motion speed in degrees per second"
+                title="Robotic arm motion speed during automation sequence (10–180 °/s)"
+                className="h-7 w-14 rounded border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-1.5 text-right font-mono tabular-nums text-[#ededed] disabled:opacity-50"
+              />
+            </label>
           </div>
 
           <div className="flex items-center justify-between border-t border-[rgba(237,237,237,0.06)] pt-2 text-xs">
             <span className="text-[#a1a1a6]">Arm pose sequence</span>
-            <button
-              type="button"
-              disabled={state.running || busy}
-              onClick={handleAddPose}
-              className="inline-flex h-6 items-center gap-1 rounded-md border border-[rgba(237,237,237,0.14)] bg-[#232325] px-2 text-xs font-medium text-[#ededed] transition-colors duration-150 hover:bg-[#2c2c30] disabled:opacity-40"
-            >
-              <Plus size={12} strokeWidth={1.75} />
-              Add pose
-            </button>
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-[10px] text-[#85858b]" title="Pause duration after each pose">
+                Wait (s)
+              </span>
+              <button
+                type="button"
+                disabled={state.running || busy}
+                onClick={handleAddPose}
+                className="inline-flex h-6 items-center gap-1 rounded-md border border-[rgba(237,237,237,0.14)] bg-[#232325] px-2 text-xs font-medium text-[#ededed] transition-colors duration-150 hover:bg-[#2c2c30] disabled:opacity-40"
+              >
+                <Plus size={12} strokeWidth={1.75} />
+                Add pose
+              </button>
+            </div>
           </div>
 
           <div className="space-y-1">
@@ -639,6 +688,20 @@ export function AutomationPanel({
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1">
+                      <input
+                        type="number"
+                        step={0.1}
+                        min={0}
+                        max={15}
+                        disabled={state.running}
+                        value={step.delay_after_s ?? 0}
+                        onChange={(e) =>
+                          handlePoseDelayChange(step.id, parseFloat(e.target.value))
+                        }
+                        aria-label={`Delay after ${step.name} in seconds`}
+                        title="Delay after this movement (seconds, 0 = none)"
+                        className="h-6 w-11 rounded border border-[rgba(237,237,237,0.08)] bg-[#141415] px-1 text-right font-mono text-[11px] tabular-nums text-[#ededed] disabled:opacity-50"
+                      />
                       <button
                         type="button"
                         disabled={disabled}
