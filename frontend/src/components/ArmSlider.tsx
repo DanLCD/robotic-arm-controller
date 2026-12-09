@@ -143,17 +143,23 @@ export function ArmSlider({
       {/* Full-width track bar */}
       <div
         ref={trackRef}
-        className={`relative w-full rounded-full bg-[#2c2c30] ${trackHeightClass}`}
+        className={`relative w-full rounded-full transition-colors duration-150 ${trackHeightClass} ${
+          disabled
+            ? 'bg-[#242428]'
+            : isDragging
+              ? 'bg-[#2c2c30]'
+              : 'bg-[#242428] group-hover:bg-[#2c2c30]'
+        }`}
       >
         {/* Active left-side fill */}
         <div
           style={{ width: `${pct}%` }}
-          className={`absolute inset-y-0 left-0 rounded-full transition-colors duration-100 ${
+          className={`absolute inset-y-0 left-0 rounded-full transition-colors duration-150 ${
             disabled
               ? 'bg-[#525258]'
               : isDragging
-                ? 'bg-[#edb854]'
-                : 'bg-[#e5a93c] group-hover:bg-[#edb854]'
+                ? 'bg-[#e5a93c]'
+                : 'bg-[#b5852f] group-hover:bg-[#e5a93c]'
           }`}
         />
 
@@ -167,15 +173,15 @@ export function ArmSlider({
           />
         )}
 
-        {/* Solid white circular thumb with dark separation outline */}
+        {/* Solid circular thumb — toned down at rest, pure white on hover/drag */}
         <div
           style={{ left: `${pct}%` }}
-          className={`pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#141415] shadow-[0_1px_3px_rgba(0,0,0,0.45)] transition-transform duration-100 ${thumbSizeClass} ${
+          className={`pointer-events-none absolute top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#141415] shadow-[0_1px_3px_rgba(0,0,0,0.45)] transition-[background-color,transform] duration-150 ${thumbSizeClass} ${
             disabled
               ? 'bg-[#85858b]'
               : isDragging
                 ? 'scale-105 bg-white'
-                : 'bg-white group-hover:scale-105'
+                : 'bg-[#c8c8ce] group-hover:scale-105 group-hover:bg-white'
           }`}
         />
       </div>
