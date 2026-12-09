@@ -118,7 +118,7 @@ export function ArmSlider({
 
   const isCompact = size === 'compact';
   const hitHeightClass = isCompact ? 'h-[22px]' : 'h-[26px]';
-  const trackHeightClass = isCompact ? 'h-1.5' : 'h-2';
+  const trackHeightClass = 'h-1';
   const thumbSizeClass = isCompact ? 'h-3.5 w-3.5' : 'h-[18px] w-[18px]';
   const markerHeightClass = isCompact ? 'h-3.5' : 'h-[18px]';
 
@@ -137,7 +137,7 @@ export function ArmSlider({
       onPointerCancel={finishDrag}
       onKeyDown={handleKeyDown}
       className={`group relative flex w-full touch-none select-none items-center ${hitHeightClass} ${
-        disabled ? 'cursor-not-allowed opacity-45' : 'cursor-pointer'
+        disabled ? 'cursor-not-allowed opacity-45' : 'cursor-ew-resize'
       } ${className}`}
     >
       {/* Full-width track bar */}
