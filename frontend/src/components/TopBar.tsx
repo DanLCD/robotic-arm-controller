@@ -300,14 +300,15 @@ export function TopBar({
         <button
           type="button"
           onClick={onToggleCamera}
-          className={`inline-flex h-8 items-center gap-2 rounded-lg border px-3 text-xs font-medium transition-colors duration-150 ${
+          title="Toggle camera"
+          aria-label="Toggle camera"
+          className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors duration-150 ${
             cameraOpen
               ? 'border-[rgba(237,237,237,0.16)] bg-[#232325] text-[#ededed] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
               : 'border-[rgba(237,237,237,0.08)] bg-[#141415] text-[#a1a1a6] hover:text-[#ededed]'
           }`}
         >
           <Video size={16} strokeWidth={1.5} className="text-[#85858b]" />
-          Camera
           <span
             className="h-1.5 w-1.5 rounded-full"
             style={{ backgroundColor: cameraAvailable ? '#4cc38a' : '#85858b' }}
