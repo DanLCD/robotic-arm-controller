@@ -334,7 +334,14 @@ async def update_system_settings(payload: SystemSettingsPayload) -> dict[str, An
     except Exception as exc:
         logger.warning("Could not sync settings to active driver: %s", exc)
 
-    if not automation.running:
+    if automation.running and automation.belt_running:
+        try:
+            await automation.set_belt(
+                True, updated_cfg.belt_speed_hz, automation.default_belt_direction
+            )
+        except Exception as exc:
+            logger.warning("Could not apply updated belt settings while running: %s", exc)
+    elif not automation.running:
         for color in ("red", "blue", "yellow"):
             try:
                 await automation.set_gate(color, updated_cfg.gates[color].closed_angle)

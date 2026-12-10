@@ -72,6 +72,7 @@ export function SettingsModal({
         if (active) {
           setDraft({
             ...data,
+            belt_invert: Boolean(data.belt_invert),
             camera_roi:
               Array.isArray(data.camera_roi) && data.camera_roi.length === 4
                 ? data.camera_roi

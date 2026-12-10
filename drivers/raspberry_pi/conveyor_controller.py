@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +48,7 @@ class PiConveyorController:
         self.belt_running: bool = False
         self.belt_speed_hz: int = TB6600_DEFAULT_HZ
         self.belt_direction: int = 1  # 1 = forward, -1 = reverse
+        self._last_hw_direction: int | None = None
         self._estopped: bool = False
         self._closed_angles: dict[str, float] = {
             color: cfg.closed_angle for color, cfg in SORTING_SERVOS.items()
@@ -178,8 +180,15 @@ class PiConveyorController:
         ena_on = 0 if TB6600_ENA_ACTIVE_LOW else 1
         ena_off = 1 - ena_on
         if self.belt_running:
+            dir_changed = self._last_hw_direction != self.belt_direction
+            if dir_changed:
+                # Pause pulses briefly so TB6600 meets DIR-to-PUL setup time when reversing on the fly
+                self._pi.set_PWM_dutycycle(TB6600_PUL_GPIO, 0)
             self._pi.write(TB6600_ENA_GPIO, ena_on)
             self._pi.write(TB6600_DIR_GPIO, 0 if self.belt_direction >= 0 else 1)
+            self._last_hw_direction = self.belt_direction
+            if dir_changed:
+                time.sleep(0.001)
             self._pi.set_PWM_frequency(TB6600_PUL_GPIO, self.belt_speed_hz)
             self._pi.set_PWM_dutycycle(TB6600_PUL_GPIO, 128)  # 50% square wave
         else:

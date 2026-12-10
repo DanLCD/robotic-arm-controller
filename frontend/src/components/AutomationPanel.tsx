@@ -564,7 +564,11 @@ export function AutomationPanel({
             onClick={() =>
               void callApi('/api/automation/belt', {
                 method: 'POST',
-                body: JSON.stringify({ running: false, speed_hz: cfg.belt_speed_hz, direction: 1 }),
+                body: JSON.stringify({
+                  running: false,
+                  speed_hz: cfg.belt_speed_hz,
+                  direction: state.belt_direction >= 0 ? 1 : -1,
+                }),
               })
             }
             className={`h-7 rounded-md border text-xs font-medium transition-colors duration-150 disabled:opacity-40 ${
