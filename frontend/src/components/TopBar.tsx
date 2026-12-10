@@ -85,6 +85,60 @@ function matchesHybridWifiPort(
   return activeMega === megaPort && Boolean(targetPi) && normalizePiAddress(activePi) === targetPi;
 }
 
+function stripBtPrefix(raw: string): string {
+  return raw.trim().replace(/^BT:/i, '').trim();
+}
+
+function parseActiveConnection(
+  driver: DriverType,
+  activePort: string | null
+): { port?: string; piBtPort?: string; piUrl?: string } {
+  if (!activePort) return {};
+  const trimmed = activePort.trim();
+  if (!trimmed) return {};
+
+  if (driver === 'serial') {
+    return { port: trimmed };
+  }
+  if (driver === 'pi_bluetooth') {
+    return { port: stripBtPrefix(trimmed) };
+  }
+  if (driver === 'pi_edge') {
+    return { piUrl: trimmed.replace(/^https?:\/\//i, '').replace(/\/+$/, '') };
+  }
+  if (driver === 'mega_pi_wifi') {
+    const sepIdx = trimmed.indexOf(' + ');
+    if (sepIdx === -1) return { port: trimmed };
+    const mega = trimmed.slice(0, sepIdx).trim();
+    const pi = trimmed.slice(sepIdx + 3).trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    return { port: mega || undefined, piUrl: pi || undefined };
+  }
+  if (driver === 'mega_pi_bt') {
+    const sepIdx = trimmed.indexOf(' + ');
+    if (sepIdx === -1) return { port: trimmed };
+    const mega = trimmed.slice(0, sepIdx).trim();
+    const piBt = stripBtPrefix(trimmed.slice(sepIdx + 3));
+    return { port: mega || undefined, piBtPort: piBt || undefined };
+  }
+  return {};
+}
+
+function readStoredString(key: string, fallback: string): string {
+  try {
+    return window.localStorage.getItem(key) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStoredString(key: string, val: string): void {
+  try {
+    window.localStorage.setItem(key, val);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function TopBar({
   connected,
   state,
@@ -104,29 +158,49 @@ export function TopBar({
   onEstop,
   onReset,
 }: TopBarProps) {
-  const [selectedPort, setSelectedPort] = useState<string>(ports[0]?.device ?? '');
-  const [selectedPiBtPort, setSelectedPiBtPort] = useState<string>(ports[1]?.device ?? '');
+  const [selectedPort, setSelectedPort] = useState<string>(() =>
+    readStoredString('arm_selected_port', ports[0]?.device ?? '')
+  );
+  const [selectedPiBtPort, setSelectedPiBtPort] = useState<string>(() =>
+    readStoredString('arm_selected_pi_bt_port', ports[1]?.device ?? '')
+  );
   const [selectedMode, setSelectedMode] = useState<DriverType>(driver);
+  const [piUrl, setPiUrl] = useState<string>(() =>
+    readStoredString('arm_pi_url', 'raspberrypi.local:8001')
+  );
 
-  useEffect(() => {
-    setSelectedMode(driver);
-  }, [driver]);
-  const [piUrl, setPiUrl] = useState<string>(() => {
-    try {
-      return window.localStorage.getItem('arm_pi_url') ?? 'raspberrypi.local:8001';
-    } catch {
-      return 'raspberrypi.local:8001';
-    }
-  });
+  const handleSelectedPortChange = (val: string) => {
+    setSelectedPort(val);
+    writeStoredString('arm_selected_port', val);
+  };
+
+  const handleSelectedPiBtPortChange = (val: string) => {
+    setSelectedPiBtPort(val);
+    writeStoredString('arm_selected_pi_bt_port', val);
+  };
 
   const handlePiUrlChange = (val: string) => {
     setPiUrl(val);
-    try {
-      window.localStorage.setItem('arm_pi_url', val);
-    } catch {
-      // ignore storage errors
-    }
+    writeStoredString('arm_pi_url', val);
   };
+
+  // Sync mode and transport selectors whenever the active backend driver/port updates (e.g. on page reload)
+  useEffect(() => {
+    setSelectedMode(driver);
+    const parsed = parseActiveConnection(driver, activePort);
+    if (parsed.port) {
+      setSelectedPort(parsed.port);
+      writeStoredString('arm_selected_port', parsed.port);
+    }
+    if (parsed.piBtPort) {
+      setSelectedPiBtPort(parsed.piBtPort);
+      writeStoredString('arm_selected_pi_bt_port', parsed.piBtPort);
+    }
+    if (parsed.piUrl) {
+      setPiUrl(parsed.piUrl);
+      writeStoredString('arm_pi_url', parsed.piUrl);
+    }
+  }, [driver, activePort]);
 
   const statusDotColor = (() => {
     if (!connected || state === 'DISCONNECTED') return '#85858b';
@@ -143,17 +217,20 @@ export function TopBar({
     return 'Offline';
   })();
 
+  const activeParsed = parseActiveConnection(driver, activePort);
   const hasSelectedPort = ports.some((p) => p.device === selectedPort);
   const effectivePort = hasSelectedPort
     ? selectedPort
-    : activePort && ports.some((p) => p.device === activePort)
-      ? activePort
+    : activeParsed.port && ports.some((p) => p.device === activeParsed.port)
+      ? activeParsed.port
       : ports[0]?.device ?? '';
 
   const hasSelectedPiBtPort = ports.some((p) => p.device === selectedPiBtPort);
   const effectivePiBtPort = hasSelectedPiBtPort
     ? selectedPiBtPort
-    : ports.find((p) => p.device !== effectivePort)?.device ?? ports[0]?.device ?? '';
+    : activeParsed.piBtPort && ports.some((p) => p.device === activeParsed.piBtPort)
+      ? activeParsed.piBtPort
+      : ports.find((p) => p.device !== effectivePort)?.device ?? ports[0]?.device ?? '';
 
   const isHybridDriver = driver === 'mega_pi_wifi' || driver === 'mega_pi_bt';
   const hybridNeedsReconnect =
@@ -279,7 +356,7 @@ export function TopBar({
           <div className="flex flex-wrap items-center gap-1">
             <select
               value={effectivePort}
-              onChange={(e) => setSelectedPort(e.target.value)}
+              onChange={(e) => handleSelectedPortChange(e.target.value)}
               disabled={!connected || ports.length === 0}
               aria-label="Arduino Mega COM port"
               title="Arduino Mega USB COM port"
@@ -339,7 +416,7 @@ export function TopBar({
           <div className="flex flex-wrap items-center gap-1">
             <select
               value={effectivePort}
-              onChange={(e) => setSelectedPort(e.target.value)}
+              onChange={(e) => handleSelectedPortChange(e.target.value)}
               disabled={!connected || ports.length === 0}
               aria-label="Arduino Mega COM port"
               title="Arduino Mega USB COM port"
@@ -357,7 +434,7 @@ export function TopBar({
             </select>
             <select
               value={effectivePiBtPort}
-              onChange={(e) => setSelectedPiBtPort(e.target.value)}
+              onChange={(e) => handleSelectedPiBtPortChange(e.target.value)}
               disabled={!connected || ports.length === 0}
               aria-label="Raspberry Pi Bluetooth COM port"
               title="Raspberry Pi Bluetooth COM port"
@@ -447,7 +524,7 @@ export function TopBar({
           <div className="flex items-center gap-1">
             <select
               value={effectivePort}
-              onChange={(e) => setSelectedPort(e.target.value)}
+              onChange={(e) => handleSelectedPortChange(e.target.value)}
               disabled={!connected || ports.length === 0}
               aria-label={selectedMode === 'pi_bluetooth' ? 'Bluetooth COM port' : 'Serial port'}
               className="h-8 w-44 rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-2 font-mono text-xs text-[#ededed] transition-colors duration-150 hover:border-[rgba(237,237,237,0.16)] disabled:opacity-40"
