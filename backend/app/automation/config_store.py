@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 from pathlib import Path
 from typing import Literal
 
@@ -117,6 +119,18 @@ def load_automation_config(
     return cfg
 
 
+_CONFIG_WRITE_LOCK = threading.Lock()
+
+
 def save_automation_config(cfg: AutomationConfig, path: Path = CONFIG_PATH) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(cfg.model_dump_json(indent=2), encoding="utf-8")
+    payload = cfg.model_dump_json(indent=2)
+    with _CONFIG_WRITE_LOCK:
+        for attempt in range(3):
+            try:
+                path.write_text(payload, encoding="utf-8")
+                return
+            except PermissionError:
+                if attempt == 2:
+                    raise
+                time.sleep(0.05)

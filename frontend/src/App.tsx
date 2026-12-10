@@ -181,8 +181,8 @@ export function App() {
                   }
                 >
                   <EmbeddedCameraView
-                    available={!colorModalOpen && (telemetry?.camera_available ?? false)}
-                    streamUrl={!colorModalOpen && telemetry?.camera_available ? '/api/camera/stream' : null}
+                    available={!colorModalOpen && !settingsOpen && (telemetry?.camera_available ?? false)}
+                    streamUrl={!colorModalOpen && !settingsOpen && telemetry?.camera_available ? '/api/camera/stream' : null}
                     sessionKey={cameraSessionKey}
                   />
                 </div>
@@ -268,9 +268,9 @@ export function App() {
         </aside>
       </main>
 
-      {/* Floating Camera Window (only when not already embedded or in calibration modal) */}
+      {/* Floating Camera Window (only when not already embedded or in calibration/settings modal) */}
       <CameraPanel
-        open={cameraOpen && sidebarTab === 'joints' && !colorModalOpen}
+        open={cameraOpen && sidebarTab === 'joints' && !colorModalOpen && !settingsOpen}
         available={telemetry?.camera_available ?? false}
         streamUrl={telemetry?.camera_available ? '/api/camera/stream' : null}
         sessionKey={cameraSessionKey}

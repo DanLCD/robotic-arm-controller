@@ -69,6 +69,15 @@ export function AutomationPanel({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const pollInFlightRef = useRef(false);
   const mutatingRef = useRef(false);
+  const saveTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!openMenuId) return;
@@ -154,11 +163,22 @@ export function AutomationPanel({
     }
   };
 
-  const saveConfig = (next: AutomationConfig) => {
-    void callApi('/api/automation/config', {
-      method: 'PUT',
-      body: JSON.stringify(next),
-    });
+  const saveConfig = (next: AutomationConfig, debounceMs = 0) => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const send = () => {
+      void callApi('/api/automation/config', {
+        method: 'PUT',
+        body: JSON.stringify(next),
+      });
+    };
+    if (debounceMs > 0) {
+      saveTimerRef.current = window.setTimeout(send, debounceMs);
+    } else {
+      send();
+    }
   };
 
   if (!state) {
@@ -198,9 +218,11 @@ export function AutomationPanel({
   const handlePoseDelayChange = (id: string, rawVal: number) => {
     if (Number.isNaN(rawVal)) return;
     const clamped = Math.round(Math.max(0, Math.min(15, rawVal)) * 10) / 10;
-    updateArmSequence(
-      armSequence.map((s) => (s.id === id ? { ...s, delay_after_s: clamped } : s))
+    const nextSeq = armSequence.map((s) => (s.id === id ? { ...s, delay_after_s: clamped } : s));
+    setState((prev) =>
+      prev ? { ...prev, config: { ...prev.config, arm_sequence: nextSeq } } : prev
     );
+    saveConfig({ ...cfg, arm_sequence: nextSeq }, 250);
   };
 
   const handleMovePose = (fromIdx: number, toIdx: number) => {
@@ -252,13 +274,15 @@ export function AutomationPanel({
     val: number
   ) => {
     if (Number.isNaN(val)) return;
-    saveConfig({
+    const nextCfg = {
       ...cfg,
       gates: {
         ...cfg.gates,
         [color]: { ...cfg.gates[color], [field]: Math.max(0, val) },
       },
-    });
+    };
+    setState((prev) => (prev ? { ...prev, config: nextCfg } : prev));
+    saveConfig(nextCfg, 250);
   };
 
   return (
@@ -547,7 +571,7 @@ export function AutomationPanel({
                         ? { ...prev, config: { ...prev.config, pick_align_delay_s: clamped } }
                         : prev
                     );
-                    saveConfig({ ...cfg, pick_align_delay_s: clamped });
+                    saveConfig({ ...cfg, pick_align_delay_s: clamped }, 250);
                   }
                 }}
                 aria-label="Delay before acting in seconds"
@@ -578,7 +602,7 @@ export function AutomationPanel({
                         ? { ...prev, config: { ...prev.config, arm_speed_dps: clamped } }
                         : prev
                     );
-                    saveConfig({ ...cfg, arm_speed_dps: clamped });
+                    saveConfig({ ...cfg, arm_speed_dps: clamped }, 250);
                   }
                 }}
                 aria-label="Sequence motion speed in degrees per second"

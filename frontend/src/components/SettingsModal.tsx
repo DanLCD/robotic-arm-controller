@@ -44,6 +44,7 @@ export function SettingsModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedFlip, setSavedFlip] = useState<{ h: boolean; v: boolean }>({ h: false, v: false });
+  const [camNonce, setCamNonce] = useState<number>(() => Date.now());
 
   const roiBoxRef = useRef<HTMLDivElement | null>(null);
   const camImgRef = useRef<HTMLImageElement | null>(null);
@@ -58,6 +59,7 @@ export function SettingsModal({
     if (!open) return;
     setError(null);
     setDirty(false);
+    setCamNonce(Date.now());
     let active = true;
     (async () => {
       try {
@@ -274,7 +276,7 @@ export function SettingsModal({
   };
 
   const handleSave = async () => {
-    if (!draft) return;
+    if (!draft || saving) return;
     const validationErr = validateDraft(draft);
     if (validationErr) {
       setError(validationErr);
@@ -283,10 +285,13 @@ export function SettingsModal({
 
     setSaving(true);
     setError(null);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 8000);
     try {
       const res = await fetch(`${API_BASE}/api/settings`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify(draft),
       });
       if (!res.ok) {
@@ -300,25 +305,45 @@ export function SettingsModal({
       onSaved(saved.joints);
       onClose();
     } catch (err) {
-      setError(String(err));
+      setError(
+        err instanceof DOMException && err.name === 'AbortError'
+          ? 'Save timed out — check backend connection'
+          : String(err)
+      );
     } finally {
+      window.clearTimeout(timeoutId);
       setSaving(false);
     }
   };
 
   const handleReset = async () => {
+    if (saving) return;
     setSaving(true);
     setError(null);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 8000);
     try {
-      const res = await fetch(`${API_BASE}/api/settings/reset`, { method: 'POST' });
+      const res = await fetch(`${API_BASE}/api/settings/reset`, {
+        method: 'POST',
+        signal: controller.signal,
+      });
       if (res.ok) {
         const resetData: SystemSettings = await res.json();
         setDraft(resetData);
+        setSavedFlip({
+          h: Boolean(resetData.camera_flip_h),
+          v: Boolean(resetData.camera_flip_v),
+        });
         onSaved(resetData.joints);
       }
     } catch (err) {
-      setError(String(err));
+      setError(
+        err instanceof DOMException && err.name === 'AbortError'
+          ? 'Reset timed out — check backend connection'
+          : String(err)
+      );
     } finally {
+      window.clearTimeout(timeoutId);
       setSaving(false);
     }
   };
@@ -652,7 +677,7 @@ export function SettingsModal({
                       {cameraAvailable ? (
                         <img
                           ref={camImgRef}
-                          src="/api/camera/stream"
+                          src={`/api/camera/stream?t=${camNonce}`}
                           alt="Camera sensor preview"
                           draggable={false}
                           style={{

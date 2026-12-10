@@ -59,8 +59,12 @@ export function ColorCalibrationModal({
   const [error, setError] = useState<string | null>(null);
 
   const imgRef = useRef<HTMLImageElement | null>(null);
+  const switchTimerRef = useRef<number | null>(null);
 
   const bumpStream = useCallback(() => {
+    if (imgRef.current) {
+      imgRef.current.src = '';
+    }
     setStreamNonce(Date.now() + Math.floor(Math.random() * 1000));
   }, []);
 
@@ -92,12 +96,22 @@ export function ColorCalibrationModal({
     };
   }, [open, bumpStream]);
 
-  // Only refresh preview stream when the actual stream URL parameters change
+  // Debounce stream switch when toggling Overlay / HSV mask / color tabs rapidly
   const maskParam = viewMode === 'mask' ? activeColor : '';
   useEffect(() => {
-    if (open) {
-      bumpStream();
+    if (!open) return;
+    if (switchTimerRef.current !== null) {
+      window.clearTimeout(switchTimerRef.current);
     }
+    switchTimerRef.current = window.setTimeout(() => {
+      bumpStream();
+    }, 120);
+    return () => {
+      if (switchTimerRef.current !== null) {
+        window.clearTimeout(switchTimerRef.current);
+        switchTimerRef.current = null;
+      }
+    };
   }, [open, viewMode, maskParam, bumpStream]);
 
   if (!open) return null;
@@ -158,13 +172,16 @@ export function ColorCalibrationModal({
   };
 
   const pushConfig = async (closeAfter: boolean) => {
-    if (!config) return;
+    if (!config || busy) return;
     setBusy(true);
     setError(null);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 8000);
     try {
       const res = await fetch(`${API_BASE}/api/automation/config`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify(config),
       });
       if (!res.ok) {
@@ -179,18 +196,27 @@ export function ColorCalibrationModal({
         onClose();
       }
     } catch (err) {
-      setError(String(err));
+      setError(
+        err instanceof DOMException && err.name === 'AbortError'
+          ? 'Save timed out — check backend connection'
+          : String(err)
+      );
     } finally {
+      window.clearTimeout(timeoutId);
       setBusy(false);
     }
   };
 
   const handleSample = async () => {
+    if (busy) return;
     setBusy(true);
     setError(null);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 8000);
     try {
       const res = await fetch(`${API_BASE}/api/automation/calibrate-color/${activeColor}`, {
         method: 'POST',
+        signal: controller.signal,
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({ detail: res.statusText }));
@@ -203,25 +229,41 @@ export function ColorCalibrationModal({
       }
       onSaved();
     } catch (err) {
-      setError(String(err));
+      setError(
+        err instanceof DOMException && err.name === 'AbortError'
+          ? 'Sampling timed out — check camera feed'
+          : String(err)
+      );
     } finally {
+      window.clearTimeout(timeoutId);
       setBusy(false);
     }
   };
 
   const handleResetDefaults = async () => {
+    if (busy) return;
     setBusy(true);
     setError(null);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 8000);
     try {
-      const res = await fetch(`${API_BASE}/api/automation/reset-colors`, { method: 'POST' });
+      const res = await fetch(`${API_BASE}/api/automation/reset-colors`, {
+        method: 'POST',
+        signal: controller.signal,
+      });
       if (res.ok) {
         const data: AutomationState = await res.json();
         setConfig(data.config);
         onSaved();
       }
     } catch (err) {
-      setError(String(err));
+      setError(
+        err instanceof DOMException && err.name === 'AbortError'
+          ? 'Reset timed out — check backend connection'
+          : String(err)
+      );
     } finally {
+      window.clearTimeout(timeoutId);
       setBusy(false);
     }
   };
