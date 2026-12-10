@@ -45,6 +45,7 @@ interface AutomationPanelProps {
   liveAngles?: number[];
   settingsVersion?: number;
   onModeChange?: (mode: AutomationMode) => void;
+  onPoseApplied?: (angles: number[]) => void;
   onOpenColorCalibration?: () => void;
 }
 
@@ -54,6 +55,7 @@ export function AutomationPanel({
   liveAngles,
   settingsVersion = 0,
   onModeChange,
+  onPoseApplied,
   onOpenColorCalibration,
 }: AutomationPanelProps) {
   const [state, setState] = useState<AutomationState | null>(null);
@@ -65,6 +67,8 @@ export function AutomationPanel({
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const pollInFlightRef = useRef(false);
+  const mutatingRef = useRef(false);
 
   useEffect(() => {
     if (!openMenuId) return;
@@ -85,9 +89,11 @@ export function AutomationPanel({
   }, [openMenuId]);
 
   const fetchState = useCallback(async () => {
+    if (pollInFlightRef.current || mutatingRef.current) return;
+    pollInFlightRef.current = true;
     try {
       const res = await fetch(`${API_BASE}/api/automation/state`);
-      if (res.ok) {
+      if (res.ok && !mutatingRef.current) {
         const data: AutomationState = await res.json();
         setState(data);
         onModeChange?.(data.config.mode);
@@ -95,6 +101,8 @@ export function AutomationPanel({
       }
     } catch {
       // ignore transient network errors
+    } finally {
+      pollInFlightRef.current = false;
     }
   }, []);
 
@@ -105,11 +113,15 @@ export function AutomationPanel({
   }, [fetchState, settingsVersion]);
 
   const callApi = async (path: string, init?: RequestInit) => {
+    mutatingRef.current = true;
     setBusy(true);
     setError(null);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 8000);
     try {
       const res = await fetch(`${API_BASE}${path}`, {
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         ...init,
       });
       if (!res.ok) {
@@ -118,16 +130,26 @@ export function AutomationPanel({
         return;
       }
       const data = await res.json();
+      if (path.startsWith('/api/automation/test-pose/') && Array.isArray(data.angles)) {
+        onPoseApplied?.(data.angles as number[]);
+      }
       if (data.config) {
         setState(data as AutomationState);
       } else if (data.state) {
         setState(data.state as AutomationState);
       } else {
+        mutatingRef.current = false;
         await fetchState();
       }
     } catch (err) {
-      setError(String(err));
+      setError(
+        err instanceof DOMException && err.name === 'AbortError'
+          ? 'Request timed out — check backend connection'
+          : String(err)
+      );
     } finally {
+      window.clearTimeout(timeoutId);
+      mutatingRef.current = false;
       setBusy(false);
     }
   };

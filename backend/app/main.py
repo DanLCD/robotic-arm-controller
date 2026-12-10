@@ -393,10 +393,10 @@ async def teach_automation_pose(pose_name: str) -> dict[str, Any]:
 @app.post("/api/automation/test-pose/{pose_name}")
 async def test_automation_pose(pose_name: str) -> dict[str, Any]:
     try:
-        await automation.test_pose(pose_name)
+        angles = await automation.test_pose(pose_name)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return {"status": "moving", "pose_name": pose_name}
+    return {"status": "moving", "pose_name": pose_name, "angles": angles}
 
 
 @app.post("/api/automation/calibrate-color/{color}")
@@ -460,17 +460,20 @@ async def get_camera_stream(
                     jpeg_bytes = buf[soi : eoi + 2]
                     buf = buf[eoi + 2 :]
                     if not annotated and mask_color is None:
-                        out_jpeg = automation.detector.flip_jpeg(jpeg_bytes)
+                        out_jpeg = await asyncio.to_thread(
+                            automation.detector.flip_jpeg, jpeg_bytes
+                        )
                     else:
                         status_label = (
                             f"Mask: {mask_color}"
                             if mask_color
                             else f"{automation.config.mode} | {automation.phase}"
                         )
-                        out_jpeg, _ = automation.detector.annotate_jpeg(
+                        out_jpeg, _ = await asyncio.to_thread(
+                            automation.detector.annotate_jpeg,
                             jpeg_bytes,
-                            status_text=status_label,
-                            mask_color=mask_color,
+                            status_label,
+                            mask_color,
                             update_state=False,
                         )
                     yield (

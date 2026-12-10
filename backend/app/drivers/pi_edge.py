@@ -170,6 +170,9 @@ class PiCameraStreamProvider(CameraStreamProvider):
                         buf = buf[eoi + 2 :]
                         self._frame_seq += 1
                         self._notify_waiters()
+                # Brief pause before reconnecting if upstream closed cleanly
+                if self._available and self._active_viewers > 0:
+                    await asyncio.sleep(0.25)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

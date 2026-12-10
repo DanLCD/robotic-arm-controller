@@ -66,12 +66,21 @@ export function App() {
   const armState = telemetry?.state ?? 'DISCONNECTED';
   const driver = telemetry?.driver ?? 'mock';
   const locked = !connected || armState === 'ESTOPPED' || armState === 'DISCONNECTED';
+  const cameraSessionKey = `${driver}:${telemetry?.port ?? ''}:${armState === 'DISCONNECTED' ? 'off' : 'on'}`;
 
   useEffect(() => {
-    if (telemetry?.targets && telemetry.state === 'ESTOPPED') {
+    if (!telemetry?.targets) return;
+    if (telemetry.state === 'ESTOPPED' || sidebarTab !== 'joints') {
       setTargetAngles(telemetry.targets);
     }
-  }, [telemetry]);
+  }, [telemetry, sidebarTab]);
+
+  const handleTabChange = (nextTab: 'joints' | 'automation') => {
+    if (nextTab === 'joints' && telemetry) {
+      setTargetAngles(telemetry.targets ?? telemetry.angles);
+    }
+    setSidebarTab(nextTab);
+  };
 
   const handleAngleChange = (index: number, value: number) => {
     const next = [...targetAngles];
@@ -174,6 +183,7 @@ export function App() {
                   <EmbeddedCameraView
                     available={!colorModalOpen && (telemetry?.camera_available ?? false)}
                     streamUrl={!colorModalOpen && telemetry?.camera_available ? '/api/camera/stream' : null}
+                    sessionKey={cameraSessionKey}
                   />
                 </div>
               </>
@@ -206,7 +216,7 @@ export function App() {
           <div className="flex h-8 shrink-0 items-center rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#19191b] p-1">
             <button
               type="button"
-              onClick={() => setSidebarTab('joints')}
+              onClick={() => handleTabChange('joints')}
               className={`h-6 flex-1 rounded-[5px] text-xs font-medium transition-colors duration-150 ${
                 sidebarTab === 'joints'
                   ? 'bg-[#232325] text-[#ededed] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
@@ -217,7 +227,7 @@ export function App() {
             </button>
             <button
               type="button"
-              onClick={() => setSidebarTab('automation')}
+              onClick={() => handleTabChange('automation')}
               className={`h-6 flex-1 rounded-[5px] text-xs font-medium transition-colors duration-150 ${
                 sidebarTab === 'automation'
                   ? 'bg-[#232325] text-[#e5a93c] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
@@ -249,6 +259,7 @@ export function App() {
                   liveAngles={liveAngles}
                   settingsVersion={settingsVersion}
                   onModeChange={setAutomationMode}
+                  onPoseApplied={(angles) => setTargetAngles(angles)}
                   onOpenColorCalibration={() => setColorModalOpen(true)}
                 />
               </div>
@@ -262,6 +273,7 @@ export function App() {
         open={cameraOpen && sidebarTab === 'joints' && !colorModalOpen}
         available={telemetry?.camera_available ?? false}
         streamUrl={telemetry?.camera_available ? '/api/camera/stream' : null}
+        sessionKey={cameraSessionKey}
         onClose={() => setCameraOpen(false)}
       />
 

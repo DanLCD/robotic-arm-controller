@@ -171,20 +171,22 @@ class AutomationEngine:
         save_automation_config(self.config)
         return pose
 
-    async def test_pose(self, pose_name: str) -> None:
+    async def test_pose(self, pose_name: str) -> list[float]:
         if pose_name == "arm_home":
-            await self._get_driver().set_joints(list(self.config.arm_home_pose), self.config.arm_speed_dps)
-            return
-        pose: list[float] | None = None
+            pose = list(self.config.arm_home_pose)
+            await self._get_driver().set_joints(pose, self.config.arm_speed_dps)
+            return pose
+        pose_found: list[float] | None = None
         for step in self.config.arm_sequence:
             if step.id == pose_name:
-                pose = list(step.angles)
+                pose_found = list(step.angles)
                 break
-        if pose is None and hasattr(self.config.arm_poses, pose_name):
-            pose = list(getattr(self.config.arm_poses, pose_name))
-        if pose is None:
+        if pose_found is None and hasattr(self.config.arm_poses, pose_name):
+            pose_found = list(getattr(self.config.arm_poses, pose_name))
+        if pose_found is None:
             raise ValueError(f"Unknown pose id: {pose_name}")
-        await self._get_driver().set_joints(pose, self.config.arm_speed_dps)
+        await self._get_driver().set_joints(pose_found, self.config.arm_speed_dps)
+        return pose_found
 
     def reset_counts(self) -> None:
         self.counts = {"red": 0, "blue": 0, "yellow": 0}
@@ -419,7 +421,7 @@ class AutomationEngine:
                             break
                         jpeg_bytes = buf[soi : eoi + 2]
                         buf = buf[eoi + 2 :]
-                        res = self.detector.detect_jpeg(jpeg_bytes)
+                        res = await asyncio.to_thread(self.detector.detect_jpeg, jpeg_bytes)
                         if res.confirmed_event is not None:
                             await self.handle_detected_bottle(res.confirmed_event)
             except asyncio.CancelledError:

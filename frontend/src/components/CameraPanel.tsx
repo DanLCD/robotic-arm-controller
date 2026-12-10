@@ -12,6 +12,7 @@ interface CameraPanelProps {
   open: boolean;
   available: boolean;
   streamUrl?: string | null;
+  sessionKey?: string;
   onClose: () => void;
 }
 
@@ -21,12 +22,14 @@ const MIN_H = 192;
 interface EmbeddedCameraViewProps {
   available: boolean;
   streamUrl?: string | null;
+  sessionKey?: string;
   defaultAnnotated?: boolean;
 }
 
 export function EmbeddedCameraView({
   available,
   streamUrl,
+  sessionKey = '',
   defaultAnnotated = true,
 }: EmbeddedCameraViewProps) {
   const [annotated, setAnnotated] = useState(defaultAnnotated);
@@ -41,8 +44,13 @@ export function EmbeddedCameraView({
     setStreamNonce(Date.now() + Math.floor(Math.random() * 1000));
   }, []);
 
+  // Re-open fresh MJPEG stream whenever camera becomes available or driver/session reconnects
   useEffect(() => {
-    bumpStream();
+    if (available && streamUrl) {
+      bumpStream();
+    } else if (imgRef.current) {
+      imgRef.current.src = '';
+    }
     return () => {
       if (retryTimerRef.current !== null) {
         window.clearTimeout(retryTimerRef.current);
@@ -52,7 +60,7 @@ export function EmbeddedCameraView({
         imgRef.current.src = '';
       }
     };
-  }, [bumpStream]);
+  }, [available, streamUrl, sessionKey, bumpStream]);
 
   const effectiveStreamUrl = streamUrl
     ? `${streamUrl}${annotated ? `${streamUrl.includes('?') ? '&' : '?'}annotated=1` : ''}`
@@ -141,7 +149,7 @@ export function EmbeddedCameraView({
   );
 }
 
-export function CameraPanel({ open, available, streamUrl, onClose }: CameraPanelProps) {
+export function CameraPanel({ open, available, streamUrl, sessionKey = '', onClose }: CameraPanelProps) {
   const [pos, setPos] = useState({ x: 24, y: 72 });
   const [size, setSize] = useState({ width: 384, height: 256 });
   const [poppedOut, setPoppedOut] = useState(false);
@@ -167,10 +175,12 @@ export function CameraPanel({ open, available, streamUrl, onClose }: CameraPanel
     setStreamNonce(Date.now() + Math.floor(Math.random() * 1000));
   }, []);
 
-  // Refresh cache-busting nonce whenever the camera window opens or pops back in
+  // Refresh cache-busting nonce whenever the camera window opens, pops back in, or reconnects
   useEffect(() => {
-    if (open && !poppedOut) {
+    if (open && !poppedOut && available && streamUrl) {
       bumpStream();
+    } else if (imgRef.current) {
+      imgRef.current.src = '';
     }
     return () => {
       if (retryTimerRef.current !== null) {
@@ -182,7 +192,7 @@ export function CameraPanel({ open, available, streamUrl, onClose }: CameraPanel
         imgRef.current.src = '';
       }
     };
-  }, [open, poppedOut, bumpStream]);
+  }, [open, poppedOut, available, streamUrl, sessionKey, bumpStream]);
 
   // Pointer drag/resize handlers
   useEffect(() => {
