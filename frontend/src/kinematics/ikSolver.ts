@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { DEFAULT_JOINTS, type JointConfig } from '../types/arm.ts';
-import { computeForwardKinematics, DEG2RAD, RAD2DEG } from './armModel.ts';
+import { DEFAULT_JOINTS, type JointConfig } from '../types/arm';
+import { computeForwardKinematics, DEG2RAD, RAD2DEG } from './armModel';
 
 export type AnchorId = 'elbow' | 'wrist' | 'tip';
 
@@ -80,7 +80,7 @@ export function solveIKForAnchor(
   iterations = 28,
   joints: JointConfig[] = DEFAULT_JOINTS
 ): IKSolution {
-  const angles = [...currentAngles];
+  const angles = DEFAULT_JOINTS.map((cfg, idx) => currentAngles[idx] ?? cfg.home_angle);
 
   // Keep target above the table plane (y >= 0.15 = 1.5 cm)
   const safeTarget = target.clone();
@@ -132,7 +132,8 @@ export function solveIKForAnchor(
 
       // J2 elbow rotation is inverted relative to +Z
       const jointSign = jointIdx === 2 ? -1 : 1;
-      const deltaDeg = signedAngleRad * RAD2DEG * jointSign * 0.65;
+      const rawDeltaDeg = signedAngleRad * RAD2DEG * jointSign * 0.65;
+      const deltaDeg = Math.max(-25, Math.min(25, rawDeltaDeg));
 
       angles[jointIdx] = clampJoint(jointIdx, angles[jointIdx] + deltaDeg, joints);
     }

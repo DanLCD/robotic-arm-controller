@@ -19,6 +19,11 @@ from typing import TYPE_CHECKING
 
 from config import DEFAULT_SPEED_DPS, SERVO_CONFIGS, TELEMETRY_HZ
 
+try:
+    from PIL import Image  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover
+    Image = None  # type: ignore[assignment]
+
 if TYPE_CHECKING:
     from camera import PiCameraStreamer
     from conveyor_controller import PiConveyorController
@@ -32,13 +37,14 @@ BT_CAMERA_SIZE = (240, 180)
 BT_CAMERA_QUALITY = 45
 BT_SEND_TIMEOUT_SEC = 3.0
 BT_CLIENT_TIMEOUT_SEC = 8.0  # Drop zombified client if no heartbeat/command arrives for 8s
+BT_MAX_RX_BUFFER = 4096
 
 
 def _downscale_jpeg_for_bt(jpeg_bytes: bytes) -> bytes:
     """Downscale a JPEG frame to 240x180 compact JPEG so Classic BT SPP never saturates."""
+    if Image is None:
+        return jpeg_bytes
     try:
-        from PIL import Image
-
         with Image.open(io.BytesIO(jpeg_bytes)) as img:
             img = img.resize(BT_CAMERA_SIZE)
             out = io.BytesIO()
@@ -64,12 +70,18 @@ class PiBluetoothServer:
         self._channel = channel
         self._running = False
         self._server_sock: socket.socket | None = None
+        self._client_sock: socket.socket | None = None
         self._accept_thread: threading.Thread | None = None
         self._client_connected = False
 
     @property
     def is_available(self) -> bool:
-        return self._running and self._server_sock is not None
+        return (
+            self._running
+            and self._server_sock is not None
+            and self._accept_thread is not None
+            and self._accept_thread.is_alive()
+        )
 
     @property
     def client_connected(self) -> bool:
@@ -97,18 +109,31 @@ class PiBluetoothServer:
             logger.info("AF_BLUETOOTH RFCOMM not available on this OS; Bluetooth server disabled.")
             return
 
-        sock = self._bind_listener()
-        if sock is None:
-            return
-
-        self._server_sock = sock
+        self._server_sock = self._bind_listener()
         self._running = True
         self._accept_thread = threading.Thread(target=self._accept_loop, daemon=True)
         self._accept_thread.start()
-        logger.info("Bluetooth SPP (RFCOMM channel %d) listening for connections.", self._channel)
+        if self._server_sock is not None:
+            logger.info("Bluetooth SPP (RFCOMM channel %d) listening for connections.", self._channel)
+        else:
+            logger.warning(
+                "Bluetooth RFCOMM channel %d initial bind failed; accept loop will retry every 2s.",
+                self._channel,
+            )
 
     def stop(self) -> None:
         self._running = False
+        client_sock = self._client_sock
+        if client_sock is not None:
+            try:
+                client_sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                client_sock.close()
+            except OSError:
+                pass
+            self._client_sock = None
         if self._server_sock is not None:
             try:
                 self._server_sock.close()
@@ -144,11 +169,15 @@ class PiBluetoothServer:
                 continue
 
             logger.info("Bluetooth client connected from %s", addr)
+            self._client_sock = client_sock
             self._client_connected = True
             try:
                 self._handle_client(client_sock)
+            except Exception as exc:
+                logger.exception("Unhandled error in Bluetooth client session (%s): %s", addr, exc)
             finally:
                 self._client_connected = False
+                self._client_sock = None
                 try:
                     client_sock.shutdown(socket.SHUT_RDWR)
                 except OSError:
@@ -180,66 +209,85 @@ class PiBluetoothServer:
         except OSError:
             return
 
-        while self._running:
-            # 1. Non-blocking read check via select (does not shorten sendall timeout)
-            try:
-                readable, _, errored = select.select([client_sock], [], [client_sock], 0.03)
-            except (OSError, ValueError):
-                return
-
-            if errored:
-                return
-
-            if readable:
+        try:
+            while self._running:
+                # 1. Non-blocking read check via select (does not shorten sendall timeout)
                 try:
-                    chunk = client_sock.recv(1024)
-                    if not chunk:
-                        return
-                    last_rx = time.monotonic()
-                    rx_buf += chunk.decode("ascii", errors="ignore")
-                    while "<" in rx_buf and ">" in rx_buf:
-                        start = rx_buf.index("<")
-                        end = rx_buf.index(">", start)
-                        frame = rx_buf[start + 1 : end].strip()
-                        rx_buf = rx_buf[end + 1 :]
-                        cam_stream_enabled = self._process_frame(
-                            frame, send_line, cam_stream_enabled
-                        )
-                except OSError:
+                    readable, _, errored = select.select([client_sock], [], [client_sock], 0.03)
+                except (OSError, ValueError):
                     return
 
-            now = time.monotonic()
-
-            # Drop zombified / half-open client if no heartbeat (<P>) or command arrives
-            if now - last_rx > BT_CLIENT_TIMEOUT_SEC:
-                logger.warning(
-                    "Bluetooth client silent for %.1fs; closing zombified link to allow reconnect.",
-                    now - last_rx,
-                )
-                return
-
-            # 2. Emit 20 Hz telemetry
-            if now - last_tel >= tel_interval:
-                last_tel = now
-                tel = self._controller.get_telemetry(self._camera.is_available)
-                angles_csv = ",".join(f"{a:.1f}" for a in tel["angles"])
-                cam_flag = 1 if tel["camera_available"] else 0
-                try:
-                    send_line(f"<TEL:{angles_csv},{tel['state']},{cam_flag}>")
-                except OSError:
+                if errored:
                     return
 
-            # 3. Emit throttled Bluetooth JPEG camera frame ONLY while PC camera panel is open
-            if cam_stream_enabled and self._camera.is_available and (now - last_cam >= cam_interval):
-                last_cam = now
-                raw_jpeg = self._camera.get_latest_frame()
-                if raw_jpeg:
-                    compact = _downscale_jpeg_for_bt(raw_jpeg)
-                    b64 = base64.b64encode(compact).decode("ascii")
+                if readable:
                     try:
-                        send_line(f"<IMG:{b64}>")
+                        chunk = client_sock.recv(1024)
+                        if not chunk:
+                            return
+                        last_rx = time.monotonic()
+                        rx_buf += chunk.decode("ascii", errors="ignore")
+                        if len(rx_buf) > BT_MAX_RX_BUFFER:
+                            rx_buf = rx_buf[-BT_MAX_RX_BUFFER:]
+                        while True:
+                            start = rx_buf.find("<")
+                            if start == -1:
+                                rx_buf = ""
+                                break
+                            if start > 0:
+                                rx_buf = rx_buf[start:]
+                            end = rx_buf.find(">", 1)
+                            if end == -1:
+                                break
+                            frame = rx_buf[1:end].strip()
+                            rx_buf = rx_buf[end + 1 :]
+                            new_cam_enabled = self._process_frame(
+                                frame, send_line, cam_stream_enabled
+                            )
+                            if new_cam_enabled != cam_stream_enabled:
+                                if new_cam_enabled:
+                                    self._camera.add_viewer()
+                                else:
+                                    self._camera.remove_viewer()
+                                cam_stream_enabled = new_cam_enabled
                     except OSError:
                         return
+
+                now = time.monotonic()
+
+                # Drop zombified / half-open client if no heartbeat (<P>) or command arrives
+                if now - last_rx > BT_CLIENT_TIMEOUT_SEC:
+                    logger.warning(
+                        "Bluetooth client silent for %.1fs; closing zombified link to allow reconnect.",
+                        now - last_rx,
+                    )
+                    return
+
+                # 2. Emit 20 Hz telemetry
+                if now - last_tel >= tel_interval:
+                    last_tel = now
+                    tel = self._controller.get_telemetry(self._camera.is_available)
+                    angles_csv = ",".join(f"{a:.1f}" for a in tel["angles"])
+                    cam_flag = 1 if tel["camera_available"] else 0
+                    try:
+                        send_line(f"<TEL:{angles_csv},{tel['state']},{cam_flag}>")
+                    except OSError:
+                        return
+
+                # 3. Emit throttled Bluetooth JPEG camera frame ONLY while PC camera panel is open
+                if cam_stream_enabled and self._camera.is_available and (now - last_cam >= cam_interval):
+                    last_cam = now
+                    raw_jpeg = self._camera.get_latest_frame()
+                    if raw_jpeg:
+                        compact = _downscale_jpeg_for_bt(raw_jpeg)
+                        b64 = base64.b64encode(compact).decode("ascii")
+                        try:
+                            send_line(f"<IMG:{b64}>")
+                        except OSError:
+                            return
+        finally:
+            if cam_stream_enabled:
+                self._camera.remove_viewer()
 
     def _process_frame(
         self,
@@ -267,6 +315,8 @@ class PiBluetoothServer:
                 send_line("<OK:E>")
             elif frame == "R":
                 self._controller.reset()
+                if self._conveyor is not None:
+                    self._conveyor.reset()
                 send_line("<OK:R>")
             elif frame.startswith("B:") and self._conveyor is not None:
                 # <B:run(0/1),speed_hz,dir(1/-1)>
@@ -296,6 +346,18 @@ class PiBluetoothServer:
                 flags = [p.strip() == "1" for p in frame[2:].split(",")]
                 self._controller.set_inversions(flags)
                 send_line("<OK:I>")
+            elif frame.startswith("L:"):
+                # <L:lo0,hi0,...,lo5,hi5> per-joint min/max angle limits
+                parts = [float(p) for p in frame[2:].split(",")]
+                if len(parts) != len(SERVO_CONFIGS) * 2:
+                    send_line("<ERR:BAD_ARG_COUNT>")
+                    return cam_stream_enabled
+                joints = [
+                    {"min_angle": parts[i * 2], "max_angle": parts[i * 2 + 1]}
+                    for i in range(len(SERVO_CONFIGS))
+                ]
+                self._controller.update_joint_configs(joints)
+                send_line("<OK:L>")
             elif frame.startswith("AP:"):
                 # <AP:0|1> enable/disable 6 arm servo PWM outputs (0 when Mega drives arm)
                 enabled = frame[3:].strip() != "0"

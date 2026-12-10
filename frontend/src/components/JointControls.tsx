@@ -10,6 +10,7 @@ interface JointControlsProps {
   connected: boolean;
   spatialMode?: boolean;
   onAngleChange: (index: number, value: number) => void;
+  onAngleCommit?: (index: number, value: number) => void;
   onSpeedChange: (speed: number) => void;
 }
 
@@ -22,6 +23,7 @@ export function JointControls({
   connected,
   spatialMode = false,
   onAngleChange,
+  onAngleCommit,
   onSpeedChange,
 }: JointControlsProps) {
   const locked = !connected || state === 'ESTOPPED' || state === 'DISCONNECTED';
@@ -118,7 +120,7 @@ export function JointControls({
                       disabled={locked}
                       ariaLabel={`${joint.name} target angle`}
                       className="text-[#ededed]"
-                      onCommit={(v) => onAngleChange(idx, v)}
+                      onCommit={(v) => (onAngleCommit ?? onAngleChange)(idx, v)}
                     />
                   </div>
                 </div>
@@ -135,6 +137,7 @@ export function JointControls({
                 disabled={locked}
                 ariaLabel={`${joint.name} angle (${joint.min_angle}° to ${joint.max_angle}°)`}
                 onChange={(v) => onAngleChange(idx, v)}
+                onCommit={(v) => onAngleCommit?.(idx, v)}
               />
             </div>
           );

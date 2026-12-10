@@ -44,4 +44,9 @@ BACKEND_PID=$!
 ) &
 FRONTEND_PID=$!
 
-wait "$BACKEND_PID" "$FRONTEND_PID"
+# Exit and trigger cleanup immediately if either service crashes early
+if [ "${BASH_VERSINFO[0]:-0}" -ge 5 ] || { [ "${BASH_VERSINFO[0]:-0}" -eq 4 ] && [ "${BASH_VERSINFO[1]:-0}" -ge 3 ]; }; then
+  wait -n "$BACKEND_PID" "$FRONTEND_PID" || true
+else
+  wait "$BACKEND_PID" "$FRONTEND_PID" || true
+fi

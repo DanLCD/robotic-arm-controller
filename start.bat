@@ -19,7 +19,7 @@ echo   Backend : http://127.0.0.1:8000
 echo   Frontend: http://localhost:5173
 echo.
 
-start "Robotic Arm Backend (FastAPI)" cmd /k "cd /d "%ROOT_DIR%\backend" && .venv\Scripts\uvicorn.exe app.main:app --reload --host 127.0.0.1 --port 8000"
-start "Robotic Arm Frontend (Vite)" cmd /k "cd /d "%ROOT_DIR%\frontend" && npm run dev"
+start "Robotic Arm Backend (FastAPI)" /D "%ROOT_DIR%\backend" cmd /k ".venv\Scripts\uvicorn.exe app.main:app --reload --host 127.0.0.1 --port 8000"
+start "Robotic Arm Frontend (Vite)" /D "%ROOT_DIR%\frontend" cmd /k "npm run dev"
 
 endlocal

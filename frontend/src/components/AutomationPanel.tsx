@@ -68,16 +68,61 @@ export function AutomationPanel({
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const pollInFlightRef = useRef(false);
-  const mutatingRef = useRef(false);
+  const mutatingCountRef = useRef(0);
+  const editRevisionRef = useRef(0);
+  const latestReqIdRef = useRef(0);
+  const beltDraggingRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
+  const pendingConfigRef = useRef<AutomationConfig | null>(null);
+  const mountedRef = useRef(true);
+  const activeControllersRef = useRef<Set<AbortController>>(new Set());
+  const renameDoneRef = useRef(false);
+  const onModeChangeRef = useRef(onModeChange);
+  onModeChangeRef.current = onModeChange;
+  const onPoseAppliedRef = useRef(onPoseApplied);
+  onPoseAppliedRef.current = onPoseApplied;
+  const lastReportedModeRef = useRef<AutomationMode | null>(null);
+
+  const reportMode = useCallback((mode: AutomationMode) => {
+    if (lastReportedModeRef.current !== mode) {
+      lastReportedModeRef.current = mode;
+      onModeChangeRef.current?.(mode);
+    }
+  }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      beltDraggingRef.current = false;
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
       }
+      if (pendingConfigRef.current) {
+        const toFlush = pendingConfigRef.current;
+        pendingConfigRef.current = null;
+        void fetch(`${API_BASE}/api/automation/config`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(toFlush),
+          keepalive: true,
+        }).catch(() => {
+          // best-effort flush on unmount
+        });
+      }
+      for (const ctrl of activeControllersRef.current) {
+        ctrl.abort();
+      }
+      activeControllersRef.current.clear();
     };
   }, []);
+
+  useEffect(() => {
+    if (!connected || locked) {
+      beltDraggingRef.current = false;
+    }
+  }, [connected, locked]);
 
   useEffect(() => {
     if (!openMenuId) return;
@@ -98,22 +143,50 @@ export function AutomationPanel({
   }, [openMenuId]);
 
   const fetchState = useCallback(async () => {
-    if (pollInFlightRef.current || mutatingRef.current) return;
+    if (
+      pollInFlightRef.current ||
+      mutatingCountRef.current > 0 ||
+      saveTimerRef.current !== null ||
+      beltDraggingRef.current
+    ) {
+      return;
+    }
+    const revAtStart = editRevisionRef.current;
     pollInFlightRef.current = true;
+    const controller = new AbortController();
+    activeControllersRef.current.add(controller);
     try {
-      const res = await fetch(`${API_BASE}/api/automation/state`);
-      if (res.ok && !mutatingRef.current) {
+      const res = await fetch(`${API_BASE}/api/automation/state`, {
+        signal: controller.signal,
+      });
+      if (
+        res.ok &&
+        mountedRef.current &&
+        mutatingCountRef.current === 0 &&
+        saveTimerRef.current === null &&
+        !beltDraggingRef.current &&
+        editRevisionRef.current === revAtStart
+      ) {
         const data: AutomationState = await res.json();
-        setState(data);
-        onModeChange?.(data.config.mode);
-        setError(null);
+        if (
+          mountedRef.current &&
+          mutatingCountRef.current === 0 &&
+          saveTimerRef.current === null &&
+          !beltDraggingRef.current &&
+          editRevisionRef.current === revAtStart
+        ) {
+          setState(data);
+          reportMode(data.config.mode);
+          setError(null);
+        }
       }
     } catch {
-      // ignore transient network errors
+      // ignore transient network errors and unmount aborts
     } finally {
+      activeControllersRef.current.delete(controller);
       pollInFlightRef.current = false;
     }
-  }, []);
+  }, [reportMode]);
 
   useEffect(() => {
     void fetchState();
@@ -122,61 +195,94 @@ export function AutomationPanel({
   }, [fetchState, settingsVersion]);
 
   const callApi = async (path: string, init?: RequestInit) => {
-    mutatingRef.current = true;
+    const reqId = ++latestReqIdRef.current;
+    editRevisionRef.current += 1;
+    mutatingCountRef.current += 1;
     setBusy(true);
     setError(null);
     const controller = new AbortController();
+    activeControllersRef.current.add(controller);
     const timeoutId = window.setTimeout(() => controller.abort(), 8000);
+    let timedOut = false;
+    const timeoutWrapper = window.setTimeout(() => {
+      timedOut = true;
+    }, 7990);
     try {
       const res = await fetch(`${API_BASE}${path}`, {
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         ...init,
       });
+      if (!mountedRef.current) return;
       if (!res.ok) {
         const detail = await res.json().catch(() => ({ detail: res.statusText }));
-        setError(String(detail.detail ?? 'Request failed'));
+        if (mountedRef.current && reqId === latestReqIdRef.current) {
+          setError(String(detail.detail ?? 'Request failed'));
+        }
         return;
       }
       const data = await res.json();
+      if (!mountedRef.current || reqId !== latestReqIdRef.current) return;
       if (path.startsWith('/api/automation/test-pose/') && Array.isArray(data.angles)) {
-        onPoseApplied?.(data.angles as number[]);
+        onPoseAppliedRef.current?.(data.angles as number[]);
       }
       if (data.config) {
-        setState(data as AutomationState);
+        const nextState = data as AutomationState;
+        setState(nextState);
+        reportMode(nextState.config.mode);
       } else if (data.state) {
-        setState(data.state as AutomationState);
+        const nextState = data.state as AutomationState;
+        setState(nextState);
+        reportMode(nextState.config.mode);
       } else {
-        mutatingRef.current = false;
-        await fetchState();
+        // Defer refresh until after this mutation decrements mutatingCountRef
+        window.setTimeout(() => {
+          if (mountedRef.current) void fetchState();
+        }, 0);
       }
     } catch (err) {
-      setError(
-        err instanceof DOMException && err.name === 'AbortError'
-          ? 'Request timed out — check backend connection'
-          : String(err)
-      );
+      if (!mountedRef.current) return;
+      if (reqId === latestReqIdRef.current) {
+        setError(
+          err instanceof DOMException && err.name === 'AbortError'
+            ? timedOut
+              ? 'Request timed out — check backend connection'
+              : 'Request cancelled'
+            : String(err)
+        );
+      }
     } finally {
       window.clearTimeout(timeoutId);
-      mutatingRef.current = false;
-      setBusy(false);
+      window.clearTimeout(timeoutWrapper);
+      activeControllersRef.current.delete(controller);
+      mutatingCountRef.current = Math.max(0, mutatingCountRef.current - 1);
+      if (mountedRef.current) {
+        setBusy(mutatingCountRef.current > 0);
+      }
     }
   };
 
   const saveConfig = (next: AutomationConfig, debounceMs = 0) => {
+    editRevisionRef.current += 1;
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
     const send = () => {
+      pendingConfigRef.current = null;
       void callApi('/api/automation/config', {
         method: 'PUT',
         body: JSON.stringify(next),
       });
     };
     if (debounceMs > 0) {
-      saveTimerRef.current = window.setTimeout(send, debounceMs);
+      pendingConfigRef.current = next;
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = null;
+        send();
+      }, debounceMs);
     } else {
+      pendingConfigRef.current = null;
       send();
     }
   };
@@ -240,17 +346,26 @@ export function AutomationPanel({
 
   const handleStartRename = (step: ArmPoseStep) => {
     setOpenMenuId(null);
+    renameDoneRef.current = false;
     setRenamingId(step.id);
     setRenameDraft(step.name);
   };
 
   const handleCommitRename = (id: string) => {
+    if (renameDoneRef.current) return;
+    renameDoneRef.current = true;
     const trimmed = renameDraft.trim();
     setRenamingId(null);
     if (!trimmed) return;
     updateArmSequence(
       armSequence.map((s) => (s.id === id ? { ...s, name: trimmed } : s))
     );
+  };
+
+  const handleCancelRename = () => {
+    if (renameDoneRef.current) return;
+    renameDoneRef.current = true;
+    setRenamingId(null);
   };
 
   const handleCyclePoseColor = (step: ArmPoseStep) => {
@@ -264,7 +379,6 @@ export function AutomationPanel({
 
   const handleModeChange = (mode: AutomationMode) => {
     if (state.running) return;
-    onModeChange?.(mode);
     saveConfig({ ...cfg, mode });
   };
 
@@ -273,12 +387,16 @@ export function AutomationPanel({
     field: 'travel_delay_s' | 'hold_duration_s',
     val: number
   ) => {
-    if (Number.isNaN(val)) return;
+    if (state.running || Number.isNaN(val)) return;
+    const clamped =
+      field === 'travel_delay_s'
+        ? Math.max(0, Math.min(20, val))
+        : Math.max(0.2, Math.min(15, val));
     const nextCfg = {
       ...cfg,
       gates: {
         ...cfg.gates,
-        [color]: { ...cfg.gates[color], [field]: Math.max(0, val) },
+        [color]: { ...cfg.gates[color], [field]: clamped },
       },
     };
     setState((prev) => (prev ? { ...prev, config: nextCfg } : prev));
@@ -404,11 +522,14 @@ export function AutomationPanel({
           disabled={disabled}
           ariaLabel="Conveyor belt frequency (100 to 3000 Hz)"
           onChange={(hz) => {
+            beltDraggingRef.current = true;
+            editRevisionRef.current += 1;
             setState((prev) =>
               prev ? { ...prev, config: { ...prev.config, belt_speed_hz: hz } } : prev
             );
           }}
           onCommit={(hz) => {
+            beltDraggingRef.current = false;
             void callApi('/api/automation/belt', {
               method: 'POST',
               body: JSON.stringify({
@@ -521,24 +642,26 @@ export function AutomationPanel({
                     step={0.1}
                     min={0}
                     max={20}
+                    disabled={state.running}
                     value={g.travel_delay_s}
                     onChange={(e) =>
                       handleGateTimingChange(c.key, 'travel_delay_s', parseFloat(e.target.value))
                     }
                     aria-label={`${c.label} travel delay`}
-                    className="h-7 w-14 rounded border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-1.5 text-right tabular-nums text-[#ededed]"
+                    className="h-7 w-14 rounded border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-1.5 text-right tabular-nums text-[#ededed] disabled:opacity-50"
                   />
                   <input
                     type="number"
                     step={0.1}
                     min={0.2}
                     max={15}
+                    disabled={state.running}
                     value={g.hold_duration_s}
                     onChange={(e) =>
                       handleGateTimingChange(c.key, 'hold_duration_s', parseFloat(e.target.value))
                     }
                     aria-label={`${c.label} hold duration`}
-                    className="h-7 w-14 rounded border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-1.5 text-right tabular-nums text-[#ededed]"
+                    className="h-7 w-14 rounded border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-1.5 text-right tabular-nums text-[#ededed] disabled:opacity-50"
                   />
                 </div>
               </div>
@@ -674,26 +797,38 @@ export function AutomationPanel({
                 const isMenuOpen = openMenuId === step.id;
                 const isRenaming = renamingId === step.id;
                 const isDropTarget = dragOverIndex === idx && dragIndex !== null && dragIndex !== idx;
+                const flipMenuUp = armSequence.length > 1 && idx >= armSequence.length - 2;
 
                 return (
                   <div
                     key={step.id}
-                    draggable={!state.running && !isRenaming}
+                    draggable={!state.running && !busy && !isRenaming}
                     onDragStart={(e) => {
+                      if (
+                        state.running ||
+                        busy ||
+                        (e.target as HTMLElement).closest('input, button')
+                      ) {
+                        e.preventDefault();
+                        return;
+                      }
                       setDragIndex(idx);
                       e.dataTransfer.effectAllowed = 'move';
                       e.dataTransfer.setData('text/plain', String(idx));
                     }}
                     onDragOver={(e) => {
+                      if (state.running || busy) return;
                       e.preventDefault();
                       e.dataTransfer.dropEffect = 'move';
                       if (dragOverIndex !== idx) setDragOverIndex(idx);
                     }}
-                    onDragLeave={() => {
+                    onDragLeave={(e) => {
+                      if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
                       if (dragOverIndex === idx) setDragOverIndex(null);
                     }}
                     onDrop={(e) => {
                       e.preventDefault();
+                      if (state.running || busy) return;
                       if (dragIndex !== null && dragIndex !== idx) {
                         handleMovePose(dragIndex, idx);
                       }
@@ -742,8 +877,13 @@ export function AutomationPanel({
                           onChange={(e) => setRenameDraft(e.target.value)}
                           onBlur={() => handleCommitRename(step.id)}
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter') handleCommitRename(step.id);
-                            if (e.key === 'Escape') setRenamingId(null);
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleCommitRename(step.id);
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              handleCancelRename();
+                            }
                           }}
                           aria-label="Rename pose"
                           className="h-6 min-w-0 flex-1 rounded border border-[#e5a93c]/60 bg-[#141415] px-1.5 text-xs text-[#ededed] focus:outline-none"
@@ -804,7 +944,11 @@ export function AutomationPanel({
                         </button>
 
                         {isMenuOpen && (
-                          <div className="absolute right-0 top-7 z-30 w-36 rounded-lg border border-[rgba(237,237,237,0.14)] bg-[#19191b] p-1 shadow-[0_8px_24px_rgba(0,0,0,0.55)]">
+                          <div
+                            className={`absolute right-0 z-30 w-36 rounded-lg border border-[rgba(237,237,237,0.14)] bg-[#19191b] p-1 shadow-[0_8px_24px_rgba(0,0,0,0.55)] ${
+                              flipMenuUp ? 'bottom-7' : 'top-7'
+                            }`}
+                          >
                             <button
                               type="button"
                               onClick={() => handleStartRename(step)}

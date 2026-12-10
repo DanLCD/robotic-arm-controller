@@ -105,3 +105,33 @@ def test_parse_bt_frames_telemetry_and_camera() -> None:
     img_kind, img_bytes = parse_bt_frame(f"<IMG:{b64}>")
     assert img_kind == "IMG"
     assert img_bytes == fake_jpeg
+
+
+def test_clamp_angles_rejects_nan_and_inf() -> None:
+    with pytest.raises(ValueError, match="finite"):
+        clamp_angles([float("nan"), 90, 90, 90, 90, 90])
+    with pytest.raises(ValueError, match="finite"):
+        clamp_angles([90, float("inf"), 90, 90, 90, 90])
+
+
+def test_normalize_pi_urls_rejects_malformed_url() -> None:
+    from app.drivers.pi_edge import normalize_pi_urls
+
+    with pytest.raises(ValueError):
+        normalize_pi_urls("http://")
+    with pytest.raises(ValueError):
+        normalize_pi_urls("ftp://192.168.1.50:8001")
+
+
+def test_estop_while_disconnected_does_not_corrupt_driver_state() -> None:
+    import asyncio
+    from app.drivers.serial_mega import SerialMegaDriver
+
+    async def _run() -> None:
+        mega = SerialMegaDriver(port="COM99")
+        with pytest.raises(RuntimeError):
+            await mega.estop()
+        tel = mega.get_telemetry()
+        assert tel.state == "DISCONNECTED"
+
+    asyncio.run(_run())

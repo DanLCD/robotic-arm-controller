@@ -20,9 +20,6 @@ export const ARM_LINKS = {
 export const SHOULDER_Y =
   ARM_LINKS.basePlateHeight + ARM_LINKS.turretHeight + ARM_LINKS.shoulderOffsetY;
 
-export const MAX_ARM_REACH =
-  ARM_LINKS.upperArmLength + ARM_LINKS.forearmLength + ARM_LINKS.wristToTipLength;
-
 export interface ArmJointPositions {
   shoulder: THREE.Vector3;
   elbow: THREE.Vector3;
@@ -46,12 +43,14 @@ export function servoToRadians(angles: number[]) {
 
 /**
  * Normalized gripper openness in [0, 1]:
- *   75° -> 1.0 (fully open)
- *  180° -> 0.0 (fully closed)
+ *   minAngle (default 75°)  -> 1.0 (fully open)
+ *   maxAngle (default 180°) -> 0.0 (fully closed)
  */
-export function getGripperOpenness(angle: number): number {
-  const clamped = Math.max(75, Math.min(180, angle));
-  return (180 - clamped) / (180 - 75);
+export function getGripperOpenness(angle: number, minAngle = 75, maxAngle = 180): number {
+  const span = maxAngle - minAngle;
+  if (span <= 0) return 0;
+  const clamped = Math.max(minAngle, Math.min(maxAngle, angle));
+  return (maxAngle - clamped) / span;
 }
 
 /**

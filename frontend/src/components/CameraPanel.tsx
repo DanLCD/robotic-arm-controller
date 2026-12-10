@@ -7,6 +7,9 @@ import {
   VideoOff,
   X,
 } from 'lucide-react';
+import { MjpegImage } from './MjpegImage';
+
+const API_BASE = import.meta.env.VITE_API_BASE ?? '';
 
 interface CameraPanelProps {
   open: boolean;
@@ -18,6 +21,18 @@ interface CameraPanelProps {
 
 const MIN_W = 280;
 const MIN_H = 192;
+
+function resolveStreamUrl(streamUrl: string | null | undefined, annotated: boolean): string | null {
+  if (!streamUrl) return null;
+  const base = streamUrl.startsWith('/') ? `${API_BASE}${streamUrl}` : streamUrl;
+  if (!annotated) return base;
+  return `${base}${base.includes('?') ? '&' : '?'}annotated=1`;
+}
+
+function appendNonce(url: string): string {
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}t=${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+}
 
 interface EmbeddedCameraViewProps {
   available: boolean;
@@ -33,52 +48,14 @@ export function EmbeddedCameraView({
   defaultAnnotated = true,
 }: EmbeddedCameraViewProps) {
   const [annotated, setAnnotated] = useState(defaultAnnotated);
-  const [streamNonce, setStreamNonce] = useState<number>(() => Date.now());
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [reconnecting, setReconnecting] = useState(false);
 
-  const imgRef = useRef<HTMLImageElement | null>(null);
-  const retryTimerRef = useRef<number | null>(null);
-
   const bumpStream = useCallback(() => {
-    setReconnecting(false);
-    setStreamNonce(Date.now() + Math.floor(Math.random() * 1000));
+    setReloadNonce((n) => n + 1);
   }, []);
 
-  // Re-open fresh MJPEG stream whenever camera becomes available or driver/session reconnects
-  useEffect(() => {
-    if (available && streamUrl) {
-      bumpStream();
-    } else if (imgRef.current) {
-      imgRef.current.src = '';
-    }
-    return () => {
-      if (retryTimerRef.current !== null) {
-        window.clearTimeout(retryTimerRef.current);
-        retryTimerRef.current = null;
-      }
-      if (imgRef.current) {
-        imgRef.current.src = '';
-      }
-    };
-  }, [available, streamUrl, sessionKey, bumpStream]);
-
-  const effectiveStreamUrl = streamUrl
-    ? `${streamUrl}${annotated ? `${streamUrl.includes('?') ? '&' : '?'}annotated=1` : ''}`
-    : null;
-  const cacheBustedUrl = effectiveStreamUrl
-    ? `${effectiveStreamUrl}${effectiveStreamUrl.includes('?') ? '&' : '?'}t=${streamNonce}`
-    : null;
-
-  const handleStreamError = () => {
-    if (!available) return;
-    setReconnecting(true);
-    if (retryTimerRef.current !== null) {
-      window.clearTimeout(retryTimerRef.current);
-    }
-    retryTimerRef.current = window.setTimeout(() => {
-      bumpStream();
-    }, 1500);
-  };
+  const effectiveStreamUrl = available ? resolveStreamUrl(streamUrl, annotated) : null;
 
   return (
     <div className="relative flex h-full w-full min-h-[340px] lg:min-h-0 flex-col overflow-hidden rounded-xl border border-[rgba(237,237,237,0.08)] bg-[#0f0f10]">
@@ -99,10 +76,7 @@ export function EmbeddedCameraView({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => {
-                setAnnotated((v) => !v);
-                bumpStream();
-              }}
+              onClick={() => setAnnotated((v) => !v)}
               className={`h-7 rounded-md px-2.5 text-xs font-medium transition-colors duration-150 ${
                 annotated
                   ? 'border border-[rgba(237,237,237,0.12)] bg-[#232325] text-[#e5a93c]'
@@ -126,12 +100,11 @@ export function EmbeddedCameraView({
 
       {/* Live Video Area */}
       <div className="flex flex-1 min-h-0 items-center justify-center bg-[#0f0f10] p-4">
-        {available && cacheBustedUrl ? (
-          <img
-            ref={imgRef}
-            src={cacheBustedUrl}
-            onLoad={() => setReconnecting(false)}
-            onError={handleStreamError}
+        {available && effectiveStreamUrl ? (
+          <MjpegImage
+            src={effectiveStreamUrl}
+            reloadKey={`${sessionKey}:${reloadNonce}`}
+            onReconnectingChange={setReconnecting}
             alt="Raspberry Pi camera stream"
             className="h-full w-full rounded-lg object-contain"
           />
@@ -154,12 +127,12 @@ export function CameraPanel({ open, available, streamUrl, sessionKey = '', onClo
   const [size, setSize] = useState({ width: 384, height: 256 });
   const [poppedOut, setPoppedOut] = useState(false);
   const [annotated, setAnnotated] = useState(false);
-  const [streamNonce, setStreamNonce] = useState<number>(() => Date.now());
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [reconnecting, setReconnecting] = useState(false);
 
-  const imgRef = useRef<HTMLImageElement | null>(null);
   const popupRef = useRef<Window | null>(null);
-  const retryTimerRef = useRef<number | null>(null);
+  const sizeRef = useRef(size);
+  sizeRef.current = size;
   const dragStateRef = useRef<{
     mode: 'move' | 'resize';
     startX: number;
@@ -171,31 +144,16 @@ export function CameraPanel({ open, available, streamUrl, sessionKey = '', onClo
   } | null>(null);
 
   const bumpStream = useCallback(() => {
-    setReconnecting(false);
-    setStreamNonce(Date.now() + Math.floor(Math.random() * 1000));
+    setReloadNonce((n) => n + 1);
   }, []);
 
-  // Refresh cache-busting nonce whenever the camera window opens, pops back in, or reconnects
+  // Pointer drag/resize handlers + window resize clamping (gated on open)
   useEffect(() => {
-    if (open && !poppedOut && available && streamUrl) {
-      bumpStream();
-    } else if (imgRef.current) {
-      imgRef.current.src = '';
+    if (!open) {
+      dragStateRef.current = null;
+      return;
     }
-    return () => {
-      if (retryTimerRef.current !== null) {
-        window.clearTimeout(retryTimerRef.current);
-        retryTimerRef.current = null;
-      }
-      // Explicitly clear img.src so Chromium/Edge immediately closes the MJPEG TCP stream
-      if (imgRef.current) {
-        imgRef.current.src = '';
-      }
-    };
-  }, [open, poppedOut, available, streamUrl, sessionKey, bumpStream]);
 
-  // Pointer drag/resize handlers
-  useEffect(() => {
     const handlePointerMove = (e: PointerEvent) => {
       const drag = dragStateRef.current;
       if (!drag) return;
@@ -220,47 +178,55 @@ export function CameraPanel({ open, available, streamUrl, sessionKey = '', onClo
       }
     };
 
-    const handlePointerUp = () => {
+    const handlePointerEnd = () => {
       dragStateRef.current = null;
     };
 
-    window.addEventListener('pointermove', handlePointerMove);
-    window.addEventListener('pointerup', handlePointerUp);
-    return () => {
-      window.removeEventListener('pointermove', handlePointerMove);
-      window.removeEventListener('pointerup', handlePointerUp);
+    const handleResize = () => {
+      const curSize = sizeRef.current;
+      const maxX = Math.max(0, window.innerWidth - curSize.width);
+      const maxY = Math.max(0, window.innerHeight - curSize.height);
+      setPos((prev) => ({
+        x: Math.max(0, Math.min(maxX, prev.x)),
+        y: Math.max(0, Math.min(maxY, prev.y)),
+      }));
     };
-  }, []);
 
-  const effectiveStreamUrl = streamUrl
-    ? `${streamUrl}${annotated ? `${streamUrl.includes('?') ? '&' : '?'}annotated=1` : ''}`
-    : null;
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerEnd);
+    window.addEventListener('pointercancel', handlePointerEnd);
+    window.addEventListener('resize', handleResize);
+    return () => {
+      dragStateRef.current = null;
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerEnd);
+      window.removeEventListener('pointercancel', handlePointerEnd);
+      window.removeEventListener('resize', handleResize);
+    };
+  }, [open]);
 
-  const cacheBustedUrl = effectiveStreamUrl
-    ? `${effectiveStreamUrl}${effectiveStreamUrl.includes('?') ? '&' : '?'}t=${streamNonce}`
-    : null;
+  const effectiveStreamUrl = resolveStreamUrl(streamUrl, annotated);
 
-  // Pop-out window lifecycle with explicit stream teardown on close
+  // Pop-out window lifecycle (open/close only when open or poppedOut changes)
   useEffect(() => {
-    if (!poppedOut) {
+    if (!open || !poppedOut) {
       if (popupRef.current && !popupRef.current.closed) {
         const img = popupRef.current.document.getElementById('cam-stream') as HTMLImageElement | null;
-        if (img) img.src = '';
+        if (img) {
+          img.src = '';
+          img.removeAttribute('src');
+        }
         popupRef.current.close();
       }
       popupRef.current = null;
       return;
     }
 
-    // Close in-app stream before opening popup stream
-    if (imgRef.current) {
-      imgRef.current.src = '';
-    }
-
+    const curSize = sizeRef.current;
     const win = window.open(
       '',
       'arm-controller-camera',
-      `width=${Math.round(size.width)},height=${Math.round(size.height)},resizable=yes`
+      `width=${Math.round(curSize.width)},height=${Math.round(curSize.height)},resizable=yes`
     );
 
     if (!win) {
@@ -279,24 +245,12 @@ export function CameraPanel({ open, available, streamUrl, sessionKey = '', onClo
     win.document.body.style.alignItems = 'center';
     win.document.body.style.justifyContent = 'center';
 
-    const popupUrl = effectiveStreamUrl
-      ? `${effectiveStreamUrl}${effectiveStreamUrl.includes('?') ? '&' : '?'}t=${Date.now()}`
-      : null;
-
-    if (available && popupUrl) {
-      win.document.body.innerHTML = `<img id="cam-stream" src="${popupUrl}" alt="Camera stream" style="width:100%;height:100%;object-fit:contain;" />`;
-    } else {
-      win.document.body.innerHTML = `
-        <div style="text-align:center;padding:24px;">
-          <div style="font-size:14px;font-weight:500;color:#a1a1a6;">Camera offline</div>
-          <div style="font-size:12px;color:#85858b;margin-top:8px;">Close this window to return to Arm Controller</div>
-        </div>
-      `;
-    }
-
     const handleBeforeUnload = () => {
       const img = win.document.getElementById('cam-stream') as HTMLImageElement | null;
-      if (img) img.src = '';
+      if (img) {
+        img.src = '';
+        img.removeAttribute('src');
+      }
       setPoppedOut(false);
     };
     win.addEventListener('beforeunload', handleBeforeUnload);
@@ -305,22 +259,119 @@ export function CameraPanel({ open, available, streamUrl, sessionKey = '', onClo
       win.removeEventListener('beforeunload', handleBeforeUnload);
       if (!win.closed) {
         const img = win.document.getElementById('cam-stream') as HTMLImageElement | null;
-        if (img) img.src = '';
+        if (img) {
+          img.src = '';
+          img.removeAttribute('src');
+        }
         win.close();
       }
+      if (popupRef.current === win) {
+        popupRef.current = null;
+      }
     };
-  }, [poppedOut, available, effectiveStreamUrl]);
+  }, [open, poppedOut]);
 
-  const handleStreamError = () => {
-    if (!open || poppedOut || !available) return;
-    setReconnecting(true);
-    if (retryTimerRef.current !== null) {
-      window.clearTimeout(retryTimerRef.current);
+  // Update pop-out window stream in-place via DOM APIs without closing/reopening the window
+  useEffect(() => {
+    const win = popupRef.current;
+    if (!open || !poppedOut || !win || win.closed) return;
+
+    const doc = win.document;
+    let disposed = false;
+    let switching = false;
+    let attempt = 0;
+    let retryTimer: number | null = null;
+
+    const clearRetry = () => {
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+    };
+
+    const clearBody = () => {
+      const existing = doc.getElementById('cam-stream') as HTMLImageElement | null;
+      if (existing) {
+        existing.src = '';
+        existing.removeAttribute('src');
+      }
+      while (doc.body.firstChild) {
+        doc.body.removeChild(doc.body.firstChild);
+      }
+    };
+
+    if (!available || !effectiveStreamUrl) {
+      clearBody();
+      const wrap = doc.createElement('div');
+      wrap.style.textAlign = 'center';
+      wrap.style.padding = '24px';
+
+      const title = doc.createElement('div');
+      title.style.fontSize = '14px';
+      title.style.fontWeight = '500';
+      title.style.color = '#a1a1a6';
+      title.textContent = 'Camera offline';
+
+      const sub = doc.createElement('div');
+      sub.style.fontSize = '12px';
+      sub.style.color = '#85858b';
+      sub.style.marginTop = '8px';
+      sub.textContent = 'Close this window to return to Arm Controller';
+
+      wrap.appendChild(title);
+      wrap.appendChild(sub);
+      doc.body.appendChild(wrap);
+      return;
     }
-    retryTimerRef.current = window.setTimeout(() => {
-      bumpStream();
-    }, 1500);
-  };
+
+    let img = doc.getElementById('cam-stream') as HTMLImageElement | null;
+    if (!img) {
+      clearBody();
+      img = doc.createElement('img');
+      img.id = 'cam-stream';
+      img.alt = 'Camera stream';
+      img.style.width = '100%';
+      img.style.height = '100%';
+      img.style.objectFit = 'contain';
+      doc.body.appendChild(img);
+    }
+
+    const openPopupStream = () => {
+      if (disposed || !img || win.closed) return;
+      switching = true;
+      img.src = '';
+      switching = false;
+      img.src = appendNonce(effectiveStreamUrl);
+    };
+
+    const handleLoad = () => {
+      if (disposed) return;
+      clearRetry();
+      attempt = 0;
+    };
+
+    const handleError = () => {
+      if (disposed || switching || !img?.getAttribute('src') || win.closed) return;
+      clearRetry();
+      const delay = Math.min(6000, 1500 * 2 ** attempt);
+      attempt = Math.min(attempt + 1, 2);
+      retryTimer = window.setTimeout(() => {
+        retryTimer = null;
+        openPopupStream();
+      }, delay);
+    };
+
+    img.addEventListener('load', handleLoad);
+    img.addEventListener('error', handleError);
+    openPopupStream();
+
+    return () => {
+      disposed = true;
+      clearRetry();
+      img?.removeEventListener('load', handleLoad);
+      img?.removeEventListener('error', handleError);
+    };
+  }, [open, poppedOut, available, effectiveStreamUrl, sessionKey]);
 
   if (!open) return null;
 
@@ -393,10 +444,7 @@ export function CameraPanel({ open, available, streamUrl, sessionKey = '', onClo
             <>
               <button
                 type="button"
-                onClick={() => {
-                  setAnnotated((v) => !v);
-                  bumpStream();
-                }}
+                onClick={() => setAnnotated((v) => !v)}
                 title="Toggle color detection ROI overlay"
                 className={`h-7 rounded-md px-2 text-xs font-medium transition-colors duration-150 ${
                   annotated
@@ -440,12 +488,11 @@ export function CameraPanel({ open, available, streamUrl, sessionKey = '', onClo
 
       {/* Camera Content */}
       <div className="relative flex flex-1 min-h-0 items-center justify-center bg-[#0f0f10] p-4">
-        {available && cacheBustedUrl ? (
-          <img
-            ref={imgRef}
-            src={cacheBustedUrl}
-            onLoad={() => setReconnecting(false)}
-            onError={handleStreamError}
+        {available && effectiveStreamUrl ? (
+          <MjpegImage
+            src={effectiveStreamUrl}
+            reloadKey={`${sessionKey}:${reloadNonce}`}
+            onReconnectingChange={setReconnecting}
             alt="Raspberry Pi camera stream"
             className="h-full w-full rounded-lg object-contain"
           />

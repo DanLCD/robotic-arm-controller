@@ -27,8 +27,7 @@ Wants=bluetooth.service
 Type=simple
 User=root
 Environment=CHECK_INTERVAL_SEC=15
-ExecStart=$SCRIPT
-KillSignal=SIGKILL
+ExecStart="$SCRIPT"
 TimeoutStopSec=3
 Restart=always
 RestartSec=5

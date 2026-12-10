@@ -234,7 +234,8 @@ def test_hybrid_estop_stops_both_even_if_one_raises() -> None:
         )
 
         await driver.connect()
-        await driver.estop()
+        with pytest.raises(RuntimeError, match="Arduino Mega"):
+            await driver.estop()
 
         assert mega.estop_calls == 1
         assert pi.estop_calls == 1
@@ -244,6 +245,26 @@ def test_hybrid_estop_stops_both_even_if_one_raises() -> None:
         await driver.reset()
         assert mega.reset_calls == 1
         assert pi.reset_calls == 1
+
+    asyncio.run(_run())
+
+
+def test_hybrid_telemetry_reports_estopped_if_only_pi_is_estopped() -> None:
+    async def _run() -> None:
+        mega = FakeSubDriver("serial", "COM3")
+        pi = FakeSubDriver("pi_edge", "192.168.1.50:8001", with_camera=True)
+        driver = HybridMegaPiDriver(
+            driver_type="mega_pi_wifi",
+            mega_port="COM3",
+            pi_url="http://192.168.1.50:8001",
+            arm_driver=mega,
+            pi_driver=pi,
+        )
+
+        await driver.connect()
+        pi.state = "ESTOPPED"
+        tel = driver.get_telemetry()
+        assert tel.state == "ESTOPPED"
 
     asyncio.run(_run())
 

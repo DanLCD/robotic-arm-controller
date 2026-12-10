@@ -478,3 +478,115 @@ def test_arm_sequence_respects_custom_speed_and_per_pose_delay() -> None:
         await driver.disconnect()
 
     asyncio.run(_run())
+
+
+def test_corrupted_automation_config_is_backed_up_and_recovered(tmp_path, monkeypatch) -> None:
+    from app.automation import config_store
+
+    cfg_path = tmp_path / "automation_config.json"
+    cfg_path.write_text("{corrupt json", encoding="utf-8")
+    monkeypatch.setattr(config_store, "CONFIG_PATH", cfg_path)
+
+    loaded = config_store.load_automation_config()
+    assert isinstance(loaded, AutomationConfig)
+    assert (tmp_path / "automation_config.json.corrupt.bak").exists()
+    assert cfg_path.exists()
+
+
+def test_sample_hsv_rejects_dark_achromatic_roi() -> None:
+    from app.vision.color_detector import sample_hsv_from_bgr
+
+    dark = np.zeros((120, 160, 3), dtype=np.uint8)
+    with pytest.raises(ValueError, match="vivid"):
+        sample_hsv_from_bgr(dark, (0.2, 0.2, 0.8, 0.8))
+
+
+def test_automation_config_validates_roi_and_required_gate_keys() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        AutomationConfig(roi=[0.8, 0.2, 0.2, 0.8])
+    with pytest.raises(ValidationError):
+        AutomationConfig(gates={"red": {"open_angle": 90, "close_angle": 0, "travel_delay_s": 1.0, "hold_duration_s": 1.0}})
+
+
+def test_overlapping_same_color_sorting_gates_stay_open_until_both_clear() -> None:
+    async def _run() -> None:
+        gate_events: list[tuple[str, float]] = []
+
+        class GateRecordingMock(MockArmDriver):
+            async def set_gate(self, color: str, angle: float) -> None:
+                gate_events.append((color, angle))
+                await super().set_gate(color, angle)
+
+        driver = GateRecordingMock()
+        await driver.connect()
+        cfg = AutomationConfig(mode="sorting")
+        cfg.gates["red"].travel_delay_s = 0.02
+        cfg.gates["red"].hold_duration_s = 0.12
+
+        engine = AutomationEngine(get_driver=lambda: driver, get_camera=lambda: None, config=cfg)
+        await engine.start()
+        gate_events.clear()
+
+        await engine.handle_detected_bottle("red")
+        await asyncio.sleep(0.06)
+        await engine.handle_detected_bottle("red")
+
+        for _ in range(40):
+            if engine.counts["red"] == 2:
+                break
+            await asyncio.sleep(0.03)
+
+        assert engine.counts["red"] == 2
+        close_events = [a for _, a in gate_events if a == cfg.gates["red"].closed_angle]
+        # Gate should only close once after BOTH overlapping bottles have cleared
+        assert len(close_events) == 1
+
+        await engine.stop()
+        await driver.disconnect()
+
+    asyncio.run(_run())
+
+
+def test_set_belt_clamps_speed_hz_before_sending_to_driver() -> None:
+    async def _run() -> None:
+        recorded: list[int] = []
+
+        class BeltRecordingMock(MockArmDriver):
+            async def set_belt(self, running: bool, speed_hz: int = 800, direction: int = 1) -> None:
+                recorded.append(speed_hz)
+                await super().set_belt(running, speed_hz=speed_hz, direction=direction)
+
+        driver = BeltRecordingMock()
+        await driver.connect()
+        engine = AutomationEngine(get_driver=lambda: driver, get_camera=lambda: None, config=AutomationConfig())
+
+        await engine.set_belt(True, speed_hz=99999, direction=1)
+        assert recorded[-1] == 3000
+        await engine.set_belt(True, speed_hz=5, direction=1)
+        assert recorded[-1] == 100
+
+        await driver.disconnect()
+
+    asyncio.run(_run())
+
+
+def test_color_detector_concurrent_detect_annotate_and_update_is_thread_safe() -> None:
+    import concurrent.futures
+
+    detector = BottleColorDetector()
+    ok, buf = cv2.imencode(".jpg", _make_bottle_frame((20, 20, 230)))
+    assert ok
+    frame = buf.tobytes()
+
+    def worker(i: int) -> None:
+        if i % 3 == 0:
+            detector.update_params(roi=(0.2, 0.2, 0.8, 0.8), flip_h=(i % 2 == 0))
+        elif i % 3 == 1:
+            detector.detect_jpeg(frame)
+        else:
+            detector.annotate_jpeg(frame, mask_color="red")
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(worker, range(30)))

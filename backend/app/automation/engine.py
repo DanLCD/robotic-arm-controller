@@ -23,6 +23,8 @@ from app.vision.color_detector import (
 
 logger = logging.getLogger(__name__)
 
+_MAX_MJPEG_BUFFER_BYTES = 2 * 1024 * 1024  # 2 MB cap on MJPEG framing buffer
+
 
 class AutomationEngine:
     """Orchestrates conveyor belt, 3 sorting gates, vision detection, and arm pick-and-place."""
@@ -55,6 +57,8 @@ class AutomationEngine:
             c: self.config.gates[c].closed_angle for c in ("red", "blue", "yellow")
         }
 
+        self._lifecycle_lock = asyncio.Lock()
+        self._gate_open_count: dict[BottleColor, int] = {"red": 0, "blue": 0, "yellow": 0}
         self._vision_task: asyncio.Task[None] | None = None
         self._arm_worker_task: asyncio.Task[None] | None = None
         self._active_tasks: set[asyncio.Task[None]] = set()
@@ -77,6 +81,8 @@ class AutomationEngine:
         }
 
     def update_config(self, new_cfg: AutomationConfig) -> AutomationConfig:
+        if self.running and new_cfg.mode != self.config.mode:
+            raise ValueError("Stop automation before switching mode")
         self.config = new_cfg
         self.detector.update_params(
             roi=tuple(new_cfg.roi),  # type: ignore[arg-type]
@@ -99,7 +105,7 @@ class AutomationEngine:
             return cached
 
         stream = cam.stream_mjpeg()
-        buf = b""
+        buf = bytearray()
         deadline = asyncio.get_running_loop().time() + timeout_s
         try:
             while True:
@@ -110,12 +116,18 @@ class AutomationEngine:
                     chunk = await asyncio.wait_for(anext(stream), timeout=remaining)
                 except (TimeoutError, StopAsyncIteration):
                     break
-                buf += chunk
+                buf.extend(chunk)
                 soi = buf.find(b"\xff\xd8")
                 if soi != -1:
-                    eoi = buf.find(b"\xff\xd9", soi + 2)
+                    if soi > 0:
+                        del buf[:soi]
+                    eoi = buf.find(b"\xff\xd9", 2)
                     if eoi != -1:
-                        return buf[soi : eoi + 2]
+                        return bytes(buf[: eoi + 2])
+                elif len(buf) > _MAX_MJPEG_BUFFER_BYTES:
+                    buf.clear()
+                if len(buf) > _MAX_MJPEG_BUFFER_BYTES:
+                    buf.clear()
         finally:
             try:
                 await stream.aclose()
@@ -138,7 +150,7 @@ class AutomationEngine:
         self.config.hsv_ranges[color] = sampled
         self.detector.update_params(hsv_ranges=self.config.hsv_ranges)
         self.detector.reset()
-        save_automation_config(self.config)
+        await asyncio.to_thread(save_automation_config, self.config)
         return sampled
 
     def reset_color_calibration(self) -> None:
@@ -163,9 +175,6 @@ class AutomationEngine:
                 step.angles = list(pose)
                 matched = True
                 break
-        if hasattr(self.config.arm_poses, pose_name):
-            setattr(self.config.arm_poses, pose_name, list(pose))
-            matched = True
         if not matched:
             raise ValueError(f"Unknown pose id: {pose_name}")
         save_automation_config(self.config)
@@ -181,8 +190,6 @@ class AutomationEngine:
             if step.id == pose_name:
                 pose_found = list(step.angles)
                 break
-        if pose_found is None and hasattr(self.config.arm_poses, pose_name):
-            pose_found = list(getattr(self.config.arm_poses, pose_name))
         if pose_found is None:
             raise ValueError(f"Unknown pose id: {pose_name}")
         await self._get_driver().set_joints(pose_found, self.config.arm_speed_dps)
@@ -198,74 +205,88 @@ class AutomationEngine:
     async def set_belt(
         self, running: bool, speed_hz: int | None = None, direction: int = 1
     ) -> None:
-        spd = speed_hz if speed_hz is not None else self.config.belt_speed_hz
+        raw_spd = speed_hz if speed_hz is not None else self.config.belt_speed_hz
+        clamped_spd = max(100, min(3000, int(raw_spd)))
+        norm_dir = 1 if direction >= 0 else -1
+        await self._get_driver().set_belt(running, clamped_spd, norm_dir)
         self.belt_running = running
-        self.belt_direction = 1 if direction >= 0 else -1
+        self.belt_direction = norm_dir
         if speed_hz is not None:
-            self.config.belt_speed_hz = max(100, min(3000, int(speed_hz)))
-        await self._get_driver().set_belt(running, spd, self.belt_direction)
+            self.config.belt_speed_hz = clamped_spd
 
     async def set_gate(self, color: BottleColor, angle: float) -> None:
         clamped = round(max(0.0, min(180.0, float(angle))), 1)
-        self.gates[color] = clamped
         await self._get_driver().set_gate(color, clamped)
+        self.gates[color] = clamped
 
     async def start(self) -> None:
-        if self.running:
-            return
-        self.running = True
-        self._arm_busy = False
-        self._arm_queue.clear()
-        self.detector.reset()
-        self.phase = "Scanning"
+        async with self._lifecycle_lock:
+            if self.running:
+                return
+            self.running = True
+            self._arm_busy = False
+            self._arm_queue.clear()
+            self._gate_open_count = {"red": 0, "blue": 0, "yellow": 0}
+            self.detector.reset()
+            self.phase = "Scanning"
 
-        # Ensure all gates start closed
-        for color in ("red", "blue", "yellow"):
-            await self.set_gate(color, self.config.gates[color].closed_angle)
+            try:
+                # Ensure all gates start closed
+                for color in ("red", "blue", "yellow"):
+                    await self.set_gate(color, self.config.gates[color].closed_angle)
 
-        # In robotic arm mode, move immediately to the special automation Home pose on Start
-        if self.config.mode == "arm_pick":
-            await self._get_driver().set_joints(
-                list(self.config.arm_home_pose),
-                self.config.arm_speed_dps,
-            )
+                # In robotic arm mode, move to the automation Home pose and wait until reached before starting belt
+                if self.config.mode == "arm_pick":
+                    self.phase = "Moving to Home"
+                    await self._move_and_wait(list(self.config.arm_home_pose))
+                    self.phase = "Scanning"
 
-        await self.set_belt(True, self.config.belt_speed_hz, self.default_belt_direction)
-        if self.config.mode == "arm_pick":
-            self._arm_worker_task = asyncio.create_task(self._arm_queue_loop())
-        self._vision_task = asyncio.create_task(self._vision_loop())
+                await self.set_belt(True, self.config.belt_speed_hz, self.default_belt_direction)
+                if self.config.mode == "arm_pick":
+                    self._arm_worker_task = asyncio.create_task(self._arm_queue_loop())
+                self._vision_task = asyncio.create_task(self._vision_loop())
+            except Exception:
+                self.running = False
+                self.phase = "Idle"
+                try:
+                    await self.set_belt(False, self.config.belt_speed_hz, self.default_belt_direction)
+                except Exception:
+                    pass
+                raise
 
     async def stop(self) -> None:
-        self.running = False
-        self._arm_busy = False
-        self._arm_queue.clear()
-        self.phase = "Idle"
+        async with self._lifecycle_lock:
+            self.running = False
+            self._arm_busy = False
+            self._arm_queue.clear()
+            self._gate_open_count = {"red": 0, "blue": 0, "yellow": 0}
+            self.phase = "Idle"
 
-        for attr in ("_vision_task", "_arm_worker_task"):
-            task = getattr(self, attr)
-            setattr(self, attr, None)
-            if task is not None:
+            for attr in ("_vision_task", "_arm_worker_task"):
+                task = getattr(self, attr)
+                setattr(self, attr, None)
+                if task is not None:
+                    task.cancel()
+                    try:
+                        await task
+                    except asyncio.CancelledError:
+                        pass
+
+            for task in list(self._active_tasks):
                 task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
+            if self._active_tasks:
+                await asyncio.gather(*self._active_tasks, return_exceptions=True)
+                self._active_tasks.clear()
 
-        for task in list(self._active_tasks):
-            task.cancel()
-        if self._active_tasks:
-            await asyncio.gather(*self._active_tasks, return_exceptions=True)
-            self._active_tasks.clear()
-
-        try:
-            await self.set_belt(False, self.config.belt_speed_hz, self.default_belt_direction)
-        except Exception:
-            pass
-        for color in ("red", "blue", "yellow"):
             try:
-                await self.set_gate(color, self.config.gates[color].closed_angle)
+                await self.set_belt(False, self.config.belt_speed_hz, self.default_belt_direction)
             except Exception:
                 pass
+            for color in ("red", "blue", "yellow"):
+                try:
+                    await self.set_gate(color, self.config.gates[color].closed_angle)
+                except Exception:
+                    pass
 
     async def handle_detected_bottle(self, color: BottleColor) -> None:
         if not self.running:
@@ -281,12 +302,20 @@ class AutomationEngine:
             if self._arm_worker_task is None or self._arm_worker_task.done():
                 self._arm_worker_task = asyncio.create_task(self._arm_queue_loop())
 
+    def _on_task_done(self, task: asyncio.Task[None]) -> None:
+        self._active_tasks.discard(task)
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                logger.warning("Automation background task failed: %s", exc)
+
     def _track_task(self, task: asyncio.Task[None]) -> None:
         self._active_tasks.add(task)
-        task.add_done_callback(self._active_tasks.discard)
+        task.add_done_callback(self._on_task_done)
 
     async def _run_sorting_gate(self, color: BottleColor) -> None:
         gate_cfg = self.config.gates[color]
+        opened = False
         try:
             self.phase = f"Tracking {color}"
             if gate_cfg.travel_delay_s > 0:
@@ -294,31 +323,50 @@ class AutomationEngine:
             if not self.running:
                 return
             self.phase = f"Diverting {color}"
+            self._gate_open_count[color] = self._gate_open_count.get(color, 0) + 1
+            opened = True
             await self.set_gate(color, gate_cfg.open_angle)
             await asyncio.sleep(gate_cfg.hold_duration_s)
-            await self.set_gate(color, gate_cfg.closed_angle)
-            self.counts[color] += 1
-            if self.running:
-                self.phase = "Scanning"
-        except asyncio.CancelledError:
-            try:
+            self._gate_open_count[color] = max(0, self._gate_open_count.get(color, 1) - 1)
+            opened = False
+            if self._gate_open_count[color] == 0:
                 await self.set_gate(color, gate_cfg.closed_angle)
-            except Exception:
-                pass
+            if not self.running:
+                return
+            self.counts[color] += 1
+            self.phase = "Scanning"
+        except asyncio.CancelledError:
+            if opened:
+                self._gate_open_count[color] = max(0, self._gate_open_count.get(color, 1) - 1)
+                if self._gate_open_count[color] == 0:
+                    try:
+                        await self.set_gate(color, gate_cfg.closed_angle)
+                    except Exception:
+                        pass
             raise
 
-    async def _move_and_wait(self, angles: list[float], timeout_s: float = 6.0) -> None:
+    async def _move_and_wait(self, angles: list[float], timeout_s: float | None = None) -> None:
         driver = self._get_driver()
-        await driver.set_joints(angles, self.config.arm_speed_dps)
+        speed = float(self.config.arm_speed_dps)
+        effective_timeout = (
+            timeout_s
+            if timeout_s is not None
+            else max(8.0, 200.0 / max(speed, 10.0) + 4.0)
+        )
+        await driver.set_joints(angles, speed)
         await asyncio.sleep(0.08)
-        deadline = asyncio.get_running_loop().time() + timeout_s
+        deadline = asyncio.get_running_loop().time() + effective_timeout
         while self.running and asyncio.get_running_loop().time() < deadline:
             tel = driver.get_telemetry()
-            if tel.state == "ESTOPPED":
-                raise RuntimeError("Arm ESTOPPED during automation sequence")
+            if tel.state in ("ESTOPPED", "DISCONNECTED", "ERROR"):
+                raise RuntimeError(f"Arm entered {tel.state} during automation sequence")
             if tel.state == "READY":
                 return
             await asyncio.sleep(0.05)
+        if self.running:
+            raise TimeoutError(
+                f"Timed out after {effective_timeout:.1f}s waiting for arm move to complete"
+            )
 
     async def _arm_queue_loop(self) -> None:
         """Pause-aware bottle queue for Robotic Arm mode.
@@ -377,20 +425,33 @@ class AutomationEngine:
                     self.phase = f"Holding {step.delay_after_s:.1f}s ({step.name})"
                     await asyncio.sleep(step.delay_after_s)
 
+            if not self.running:
+                return
             self.phase = "Returning home"
             await self._move_and_wait(list(self.config.arm_home_pose))
 
+            if not self.running:
+                return
             self.counts[color] += 1
-            if self.running:
+            if not self._arm_queue:
                 self.detector.reset()
-                self.phase = "Scanning"
-                await self.set_belt(True, self.config.belt_speed_hz, self.default_belt_direction)
+            self.phase = "Scanning"
+            await self.set_belt(True, self.config.belt_speed_hz, self.default_belt_direction)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
             logger.warning("Arm pick sequence aborted: %s", exc)
             self.phase = f"Stopped: {exc}"
             self.running = False
+            self._arm_queue.clear()
+            try:
+                await self.set_belt(False, self.config.belt_speed_hz, self.default_belt_direction)
+            except Exception:
+                pass
+            vision_task = self._vision_task
+            self._vision_task = None
+            if vision_task is not None and not vision_task.done():
+                vision_task.cancel()
         finally:
             self._arm_busy = False
 
@@ -403,25 +464,32 @@ class AutomationEngine:
                 continue
 
             stream = cam.stream_mjpeg()
-            buf = b""
+            buf = bytearray()
             try:
                 async for chunk in stream:
                     if not self.running:
                         break
-                    buf += chunk
-                    # Extract complete JPEG frames delimited by SOI (FFD8) .. EOI (FFD9)
+                    buf.extend(chunk)
+                    # Extract complete JPEG frames delimited by SOI (FFD8) .. EOI (FFD9),
+                    # skipping stale intermediate frames if multiple are buffered.
+                    latest_jpeg: bytes | None = None
                     while True:
                         soi = buf.find(b"\xff\xd8")
                         if soi == -1:
-                            buf = b""
+                            buf.clear()
                             break
-                        eoi = buf.find(b"\xff\xd9", soi + 2)
+                        if soi > 0:
+                            del buf[:soi]
+                        eoi = buf.find(b"\xff\xd9", 2)
                         if eoi == -1:
-                            buf = buf[soi:]
+                            if len(buf) > _MAX_MJPEG_BUFFER_BYTES:
+                                buf.clear()
                             break
-                        jpeg_bytes = buf[soi : eoi + 2]
-                        buf = buf[eoi + 2 :]
-                        res = await asyncio.to_thread(self.detector.detect_jpeg, jpeg_bytes)
+                        latest_jpeg = bytes(buf[: eoi + 2])
+                        del buf[: eoi + 2]
+
+                    if latest_jpeg is not None:
+                        res = await asyncio.to_thread(self.detector.detect_jpeg, latest_jpeg)
                         if res.confirmed_event is not None:
                             await self.handle_detected_bottle(res.confirmed_event)
             except asyncio.CancelledError:

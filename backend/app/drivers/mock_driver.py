@@ -60,11 +60,15 @@ class MockArmDriver(ArmDriver):
         self.belt_running = False
 
     async def set_belt(self, running: bool, speed_hz: int, direction: int = 1) -> None:
+        if running and self._state in ("DISCONNECTED", "ESTOPPED"):
+            raise RuntimeError(f"Cannot start belt while mock driver is {self._state}")
         self.belt_running = running
         self.belt_speed_hz = speed_hz
         self.belt_direction = 1 if direction >= 0 else -1
 
     async def set_gate(self, color: str, angle: float) -> None:
+        if self._state in ("DISCONNECTED", "ESTOPPED"):
+            raise RuntimeError(f"Cannot move gate while mock driver is {self._state}")
         self.gates[color.lower()] = round(max(0.0, min(180.0, float(angle))), 1)
 
     async def reset(self) -> None:
@@ -85,8 +89,13 @@ class MockArmDriver(ArmDriver):
         )
 
     async def _sim_loop(self) -> None:
-        dt = 1.0 / settings.telemetry_hz
+        tick = 1.0 / settings.telemetry_hz
+        last_t = time.monotonic()
         while self._running:
+            await asyncio.sleep(tick)
+            now = time.monotonic()
+            dt = min(0.5, max(0.0, now - last_t))
+            last_t = now
             if self._state not in ("ESTOPPED", "DISCONNECTED"):
                 max_step = self._speed_dps * dt
                 any_moving = False
@@ -101,4 +110,3 @@ class MockArmDriver(ArmDriver):
                     else:
                         self._angles[i] = self._targets[i]
                 self._state = "MOVING" if any_moving else "READY"
-            await asyncio.sleep(dt)

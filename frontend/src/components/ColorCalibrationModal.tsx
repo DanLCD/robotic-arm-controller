@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pipette, RefreshCw, RotateCcw, VideoOff, X } from 'lucide-react';
 import type { AutomationConfig, AutomationState, BottleColor } from '../types/automation';
 import { ArmSlider, InlineNumericValue } from './ArmSlider';
+import { MjpegImage } from './MjpegImage';
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? '';
 
@@ -54,30 +55,38 @@ export function ColorCalibrationModal({
   const [config, setConfig] = useState<AutomationConfig | null>(null);
   const [activeColor, setActiveColor] = useState<BottleColor>('red');
   const [viewMode, setViewMode] = useState<'overlay' | 'mask'>('overlay');
-  const [streamNonce, setStreamNonce] = useState<number>(() => Date.now());
+  const [reloadNonce, setReloadNonce] = useState<number>(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const imgRef = useRef<HTMLImageElement | null>(null);
+  const maskParam = viewMode === 'mask' ? activeColor : '';
+  const desiredPreviewUrl =
+    open && cameraAvailable
+      ? `${API_BASE}/api/camera/stream?annotated=1${maskParam ? `&mask_color=${maskParam}` : ''}`
+      : null;
+  const [previewUrl, setPreviewUrl] = useState<string | null>(desiredPreviewUrl);
+  const wasOpenRef = useRef(false);
   const switchTimerRef = useRef<number | null>(null);
 
-  const bumpStream = useCallback(() => {
-    if (imgRef.current) {
-      imgRef.current.src = '';
-    }
-    setStreamNonce(Date.now() + Math.floor(Math.random() * 1000));
-  }, []);
+  const bumpStream = () => {
+    setReloadNonce((n) => n + 1);
+  };
 
   useEffect(() => {
     if (!open) return;
     setError(null);
-    bumpStream();
     let active = true;
     (async () => {
       try {
         const res = await fetch(`${API_BASE}/api/automation/state`);
-        if (res.ok && active) {
-          const data: AutomationState = await res.json();
+        if (!active) return;
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({ detail: res.statusText }));
+          setError(String(body.detail ?? `Failed to load calibration (${res.status})`));
+          return;
+        }
+        const data: AutomationState = await res.json();
+        if (active) {
           setConfig({
             ...data.config,
             hsv_ranges: data.config.hsv_ranges ?? FALLBACK_HSV,
@@ -90,29 +99,53 @@ export function ColorCalibrationModal({
 
     return () => {
       active = false;
-      if (imgRef.current) {
-        imgRef.current.src = '';
-      }
     };
-  }, [open, bumpStream]);
+  }, [open]);
 
-  // Debounce stream switch when toggling Overlay / HSV mask / color tabs rapidly
-  const maskParam = viewMode === 'mask' ? activeColor : '';
+  // Close on Escape
   useEffect(() => {
     if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  // Set preview URL immediately on initial open (no double-bump); debounce subsequent mode/color toggles
+  useEffect(() => {
     if (switchTimerRef.current !== null) {
       window.clearTimeout(switchTimerRef.current);
+      switchTimerRef.current = null;
     }
+
+    if (!open) {
+      wasOpenRef.current = false;
+      setPreviewUrl(null);
+      return;
+    }
+
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      setPreviewUrl(desiredPreviewUrl);
+      return;
+    }
+
     switchTimerRef.current = window.setTimeout(() => {
-      bumpStream();
+      switchTimerRef.current = null;
+      setPreviewUrl(desiredPreviewUrl);
     }, 120);
+
     return () => {
       if (switchTimerRef.current !== null) {
         window.clearTimeout(switchTimerRef.current);
         switchTimerRef.current = null;
       }
     };
-  }, [open, viewMode, maskParam, bumpStream]);
+  }, [open, desiredPreviewUrl]);
 
   if (!open) return null;
 
@@ -154,18 +187,37 @@ export function ColorCalibrationModal({
   };
 
   const updateRoiSize = (axis: 'width' | 'height', pctRaw: number) => {
-    const pct = Math.max(20, Math.min(95, pctRaw || 50)) / 100;
-    const margin = Number(((1 - pct) / 2).toFixed(2));
-    const end = Number((1 - margin).toFixed(2));
+    if (!Number.isFinite(pctRaw)) return;
+    const size = Math.max(8, Math.min(100, pctRaw)) / 100;
     setConfig((prev) => {
       if (!prev) return prev;
       const roi = [...prev.roi];
       if (axis === 'width') {
-        roi[0] = margin;
-        roi[2] = end;
+        const center = ((roi[0] ?? 0.25) + (roi[2] ?? 0.75)) / 2;
+        let x1 = center - size / 2;
+        let x2 = center + size / 2;
+        if (x1 < 0) {
+          x2 = Math.min(1, x2 - x1);
+          x1 = 0;
+        } else if (x2 > 1) {
+          x1 = Math.max(0, x1 - (x2 - 1));
+          x2 = 1;
+        }
+        roi[0] = Math.round(x1 * 1000) / 1000;
+        roi[2] = Math.round(x2 * 1000) / 1000;
       } else {
-        roi[1] = margin;
-        roi[3] = end;
+        const center = ((roi[1] ?? 0.2) + (roi[3] ?? 0.8)) / 2;
+        let y1 = center - size / 2;
+        let y2 = center + size / 2;
+        if (y1 < 0) {
+          y2 = Math.min(1, y2 - y1);
+          y1 = 0;
+        } else if (y2 > 1) {
+          y1 = Math.max(0, y1 - (y2 - 1));
+          y2 = 1;
+        }
+        roi[1] = Math.round(y1 * 1000) / 1000;
+        roi[3] = Math.round(y2 * 1000) / 1000;
       }
       return { ...prev, roi };
     });
@@ -224,8 +276,18 @@ export function ColorCalibrationModal({
         return;
       }
       const data = await res.json();
-      if (data.state?.config) {
-        setConfig(data.state.config);
+      const sampledRanges = data.state?.config?.hsv_ranges?.[activeColor];
+      if (sampledRanges) {
+        setConfig((prev) => {
+          if (!prev) return data.state.config as AutomationConfig;
+          return {
+            ...prev,
+            hsv_ranges: {
+              ...(prev.hsv_ranges ?? FALLBACK_HSV),
+              [activeColor]: sampledRanges,
+            },
+          };
+        });
       }
       onSaved();
     } catch (err) {
@@ -251,11 +313,14 @@ export function ColorCalibrationModal({
         method: 'POST',
         signal: controller.signal,
       });
-      if (res.ok) {
-        const data: AutomationState = await res.json();
-        setConfig(data.config);
-        onSaved();
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({ detail: res.statusText }));
+        setError(String(body.detail ?? `Reset failed (${res.status})`));
+        return;
       }
+      const data: AutomationState = await res.json();
+      setConfig(data.config);
+      onSaved();
     } catch (err) {
       setError(
         err instanceof DOMException && err.name === 'AbortError'
@@ -268,10 +333,6 @@ export function ColorCalibrationModal({
     }
   };
 
-  const previewUrl = cameraAvailable
-    ? `/api/camera/stream?annotated=1${viewMode === 'mask' ? `&mask_color=${activeColor}` : ''}&t=${streamNonce}`
-    : null;
-
   const roiWidthPct = Math.round(((config?.roi[2] ?? 0.75) - (config?.roi[0] ?? 0.25)) * 100);
   const roiHeightPct = Math.round(((config?.roi[3] ?? 0.8) - (config?.roi[1] ?? 0.2)) * 100);
 
@@ -282,10 +343,17 @@ export function ColorCalibrationModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[rgba(237,237,237,0.12)] bg-[#19191b] shadow-[0_20px_48px_rgba(0,0,0,0.6)]">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="color-calibration-title"
+        className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[rgba(237,237,237,0.12)] bg-[#19191b] shadow-[0_20px_48px_rgba(0,0,0,0.6)]"
+      >
         {/* Header */}
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-[rgba(237,237,237,0.08)] bg-[#141415] px-4">
-          <h2 className="text-sm font-medium text-[#ededed]">Color calibration</h2>
+          <h2 id="color-calibration-title" className="text-sm font-medium text-[#ededed]">
+            Color calibration
+          </h2>
           <button
             type="button"
             onClick={onClose}
@@ -341,9 +409,9 @@ export function ColorCalibrationModal({
 
             <div className="flex flex-1 min-h-[280px] items-center justify-center overflow-hidden rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#0f0f10] p-2">
               {cameraAvailable && previewUrl ? (
-                <img
-                  ref={imgRef}
+                <MjpegImage
                   src={previewUrl}
+                  reloadKey={reloadNonce}
                   alt="Color calibration live preview"
                   className="h-full max-h-[420px] w-full rounded object-contain"
                 />
@@ -474,9 +542,9 @@ export function ColorCalibrationModal({
                     ROI W %
                     <input
                       type="number"
-                      min={20}
-                      max={95}
-                      step={5}
+                      min={8}
+                      max={100}
+                      step={1}
                       value={roiWidthPct}
                       onChange={(e) => updateRoiSize('width', Number(e.target.value))}
                       className="h-7 w-16 rounded border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-2 text-right font-mono tabular-nums text-[#ededed]"
@@ -486,9 +554,9 @@ export function ColorCalibrationModal({
                     ROI H %
                     <input
                       type="number"
-                      min={20}
-                      max={95}
-                      step={5}
+                      min={8}
+                      max={100}
+                      step={1}
                       value={roiHeightPct}
                       onChange={(e) => updateRoiSize('height', Number(e.target.value))}
                       className="h-7 w-16 rounded border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-2 text-right font-mono tabular-nums text-[#ededed]"

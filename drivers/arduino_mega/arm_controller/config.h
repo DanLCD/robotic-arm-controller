@@ -10,6 +10,10 @@ constexpr uint8_t NUM_JOINTS = 6;
 // J0: Base (7), J1: Shoulder (6), J2: Elbow (5), J3: Wrist Pitch (4), J4: Wrist Roll (3), J5: Gripper (2)
 constexpr uint8_t SERVO_PINS[NUM_JOINTS] = {7, 6, 5, 4, 3, 2};
 
+// Servo PWM pulse width bounds (microseconds) aligned with Raspberry Pi pigpio config
+#define SERVO_MIN_US 500
+#define SERVO_MAX_US 2500
+
 // Mechanical joint limits in degrees (tune to match your physical arm)
 constexpr float MIN_ANGLES[NUM_JOINTS] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 75.0f};
 constexpr float MAX_ANGLES[NUM_JOINTS] = {180.0f, 180.0f, 180.0f, 180.0f, 180.0f, 180.0f};

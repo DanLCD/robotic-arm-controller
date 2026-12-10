@@ -1,13 +1,15 @@
 import asyncio
+import hashlib
 import json
 import logging
+import math
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from app.automation.config_store import AutomationConfig, BottleColor, GateTimingConfig
 from app.automation.engine import AutomationEngine
@@ -53,8 +55,22 @@ class ArmManager:
     def __init__(self) -> None:
         self.driver: ArmDriver = MockArmDriver()
         self.clients: set[WebSocket] = set()
+        self._client_locks: dict[WebSocket, asyncio.Lock] = {}
         self._broadcast_task: asyncio.Task[None] | None = None
         self._driver_lock = asyncio.Lock()
+
+    def register_client(self, ws: WebSocket) -> None:
+        self.clients.add(ws)
+        self._client_locks.setdefault(ws, asyncio.Lock())
+
+    def unregister_client(self, ws: WebSocket) -> None:
+        self.clients.discard(ws)
+        self._client_locks.pop(ws, None)
+
+    async def send_to_client(self, ws: WebSocket, text: str, timeout: float = 1.0) -> None:
+        lock = self._client_locks.setdefault(ws, asyncio.Lock())
+        async with lock:
+            await asyncio.wait_for(ws.send_text(text), timeout=timeout)
 
     async def start(self) -> None:
         await self.driver.connect()
@@ -114,7 +130,8 @@ class ArmManager:
             else:
                 raise ValueError(f"Unsupported driver type: {driver_type}")
 
-            # Release the previous driver (and any OS COM port handle) BEFORE opening the new one
+            # Stop any active automation and release the previous driver BEFORE opening the new one
+            await automation.stop()
             old_driver = self.driver
             await old_driver.disconnect()
             self.driver = new_driver
@@ -166,14 +183,14 @@ class ArmManager:
         while True:
             if self.clients:
                 telemetry_json = self.driver.get_telemetry().model_dump_json()
-                dead_clients: list[WebSocket] = []
-                for ws in list(self.clients):
-                    try:
-                        await ws.send_text(telemetry_json)
-                    except Exception:
-                        dead_clients.append(ws)
-                for ws in dead_clients:
-                    self.clients.discard(ws)
+                snapshot = list(self.clients)
+                results = await asyncio.gather(
+                    *(self.send_to_client(ws, telemetry_json, timeout=1.0) for ws in snapshot),
+                    return_exceptions=True,
+                )
+                for ws, res in zip(snapshot, results):
+                    if isinstance(res, Exception):
+                        self.unregister_client(ws)
             await asyncio.sleep(interval)
 
 
@@ -225,18 +242,18 @@ async def get_joints() -> list[JointConfig]:
 
 @app.get("/api/ports", response_model=list[SerialPortInfo])
 async def get_ports() -> list[SerialPortInfo]:
-    return list_serial_ports()
+    return await asyncio.to_thread(list_serial_ports)
 
 
 class BeltRequest(BaseModel):
     running: bool
-    speed_hz: int | None = None
-    direction: int = 1
+    speed_hz: int | None = Field(default=None, ge=100, le=3000)
+    direction: Literal[-1, 1] = 1
 
 
 class GateRequest(BaseModel):
     color: BottleColor
-    angle: float
+    angle: float = Field(..., ge=0.0, le=180.0, allow_inf_nan=False)
 
 
 class SystemSettingsPayload(BaseModel):
@@ -266,33 +283,50 @@ async def get_system_settings() -> dict[str, Any]:
 async def update_system_settings(payload: SystemSettingsPayload) -> dict[str, Any]:
     if not (100 <= payload.belt_speed_hz <= 3000):
         raise HTTPException(status_code=400, detail="belt_speed_hz must be between 100 and 3000")
-    try:
-        apply_joint_configs(payload.joints)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    missing_gates = [c for c in ("red", "blue", "yellow") if c not in payload.gates]
+    if missing_gates:
+        raise HTTPException(
+            status_code=400,
+            detail=f"gates missing required color key(s): {missing_gates}",
+        )
 
     next_roi = list(automation.config.roi)
     if payload.camera_roi is not None:
         if len(payload.camera_roi) != 4:
             raise HTTPException(status_code=400, detail="camera_roi must have 4 values [x1, y1, x2, y2]")
+        if not all(math.isfinite(float(v)) for v in payload.camera_roi):
+            raise HTTPException(status_code=400, detail="camera_roi values must be finite")
         x1 = max(0.0, min(0.95, round(float(payload.camera_roi[0]), 3)))
         y1 = max(0.0, min(0.95, round(float(payload.camera_roi[1]), 3)))
         x2 = max(x1 + 0.05, min(1.0, round(float(payload.camera_roi[2]), 3)))
         y2 = max(y1 + 0.05, min(1.0, round(float(payload.camera_roi[3]), 3)))
+        if not (0.0 <= x1 < x2 <= 1.0 and 0.0 <= y1 < y2 <= 1.0):
+            raise HTTPException(status_code=400, detail="camera_roi must satisfy 0 <= x1 < x2 <= 1 and 0 <= y1 < y2 <= 1")
         next_roi = [x1, y1, x2, y2]
 
-    updated_cfg = automation.config.model_copy(
-        update={
-            "joints": [j.model_copy() for j in DEFAULT_JOINTS],
-            "gates": payload.gates,
-            "belt_speed_hz": payload.belt_speed_hz,
-            "belt_invert": payload.belt_invert,
-            "roi": next_roi,
-            "camera_flip_h": payload.camera_flip_h,
-            "camera_flip_v": payload.camera_flip_v,
-        }
+    # Validate full config and joint configs before mutating any shared state
+    try:
+        candidate_cfg = AutomationConfig.model_validate(
+            {
+                **automation.config.model_dump(),
+                "joints": [j.model_dump() for j in payload.joints],
+                "gates": {k: v.model_dump() for k, v in payload.gates.items()},
+                "belt_speed_hz": payload.belt_speed_hz,
+                "belt_invert": payload.belt_invert,
+                "roi": next_roi,
+                "camera_flip_h": payload.camera_flip_h,
+                "camera_flip_v": payload.camera_flip_v,
+            }
+        )
+        apply_joint_configs(payload.joints)
+    except (ValueError, ValidationError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    updated_cfg = candidate_cfg.model_copy(
+        update={"joints": [j.model_copy() for j in DEFAULT_JOINTS]}
     )
-    automation.update_config(updated_cfg)
+    await asyncio.to_thread(automation.update_config, updated_cfg)
 
     try:
         await manager.driver.sync_joint_config(DEFAULT_JOINTS)
@@ -325,7 +359,7 @@ async def reset_system_settings() -> dict[str, Any]:
             "camera_flip_v": defaults.camera_flip_v,
         }
     )
-    automation.update_config(updated_cfg)
+    await asyncio.to_thread(automation.update_config, updated_cfg)
     try:
         await manager.driver.sync_joint_config(DEFAULT_JOINTS)
         await manager.driver.sync_gate_config(defaults.gates)
@@ -341,7 +375,22 @@ async def get_automation_state() -> dict[str, Any]:
 
 @app.put("/api/automation/config")
 async def update_automation_config(cfg: AutomationConfig) -> dict[str, Any]:
-    automation.update_config(cfg)
+    try:
+        if automation.running and cfg.mode != automation.config.mode:
+            raise ValueError("Stop automation before switching mode")
+        apply_joint_configs(cfg.joints)
+        synced_cfg = cfg.model_copy(
+            update={"joints": [j.model_copy() for j in DEFAULT_JOINTS]}
+        )
+        await asyncio.to_thread(automation.update_config, synced_cfg)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    try:
+        await manager.driver.sync_joint_config(DEFAULT_JOINTS)
+        await manager.driver.sync_gate_config(synced_cfg.gates)
+    except Exception as exc:
+        logger.warning("Could not sync automation config to active driver: %s", exc)
     return automation.get_state()
 
 
@@ -384,7 +433,7 @@ async def control_gate(req: GateRequest) -> dict[str, Any]:
 @app.post("/api/automation/teach/{pose_name}")
 async def teach_automation_pose(pose_name: str) -> dict[str, Any]:
     try:
-        pose = automation.teach_pose(pose_name)
+        pose = await asyncio.to_thread(automation.teach_pose, pose_name)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"pose_name": pose_name, "angles": pose, "state": automation.get_state()}
@@ -410,7 +459,7 @@ async def calibrate_color(color: BottleColor) -> dict[str, Any]:
 
 @app.post("/api/automation/reset-colors")
 async def reset_colors() -> dict[str, Any]:
-    automation.reset_color_calibration()
+    await asyncio.to_thread(automation.reset_color_calibration)
     return automation.get_state()
 
 
@@ -425,6 +474,11 @@ async def get_camera_status() -> dict[str, Any]:
     return {"available": False, "stream_url": None}
 
 
+_MAX_STREAM_BUFFER_BYTES = 4 * 1024 * 1024  # 4 MB cap
+_PROCESSED_FRAME_CACHE: dict[tuple[Any, ...], bytes] = {}
+_PROCESSED_FRAME_CACHE_MAX = 8
+
+
 @app.get("/api/camera/stream")
 async def get_camera_stream(
     request: Request,
@@ -437,45 +491,71 @@ async def get_camera_stream(
 
     async def _guarded_stream():
         stream = cam.stream_mjpeg()
-        buf = b""
+        buf = bytearray()
         try:
             async for chunk in stream:
                 if await request.is_disconnected():
                     break
-                needs_flip = automation.config.camera_flip_h or automation.config.camera_flip_v
+                flip_h = automation.config.camera_flip_h
+                flip_v = automation.config.camera_flip_v
+                needs_flip = flip_h or flip_v
                 if not annotated and mask_color is None and not needs_flip:
                     yield chunk
                     continue
 
-                buf += chunk
+                buf.extend(chunk)
                 while True:
                     soi = buf.find(b"\xff\xd8")
                     if soi == -1:
-                        buf = b""
+                        buf.clear()
                         break
-                    eoi = buf.find(b"\xff\xd9", soi + 2)
+                    if soi > 0:
+                        del buf[:soi]
+                    eoi = buf.find(b"\xff\xd9", 2)
                     if eoi == -1:
-                        buf = buf[soi:]
+                        if len(buf) > _MAX_STREAM_BUFFER_BYTES:
+                            buf.clear()
                         break
-                    jpeg_bytes = buf[soi : eoi + 2]
-                    buf = buf[eoi + 2 :]
-                    if not annotated and mask_color is None:
-                        out_jpeg = await asyncio.to_thread(
-                            automation.detector.flip_jpeg, jpeg_bytes
-                        )
-                    else:
-                        status_label = (
+                    jpeg_bytes = bytes(buf[: eoi + 2])
+                    del buf[: eoi + 2]
+
+                    frame_digest = hashlib.blake2b(jpeg_bytes, digest_size=8).digest()
+                    mode_key = "flip" if (not annotated and mask_color is None) else "annotate"
+                    status_label = (
+                        ""
+                        if mode_key == "flip"
+                        else (
                             f"Mask: {mask_color}"
                             if mask_color
                             else f"{automation.config.mode} | {automation.phase}"
                         )
-                        out_jpeg, _ = await asyncio.to_thread(
-                            automation.detector.annotate_jpeg,
-                            jpeg_bytes,
-                            status_label,
-                            mask_color,
-                            update_state=False,
-                        )
+                    )
+                    cache_key = (
+                        frame_digest,
+                        mode_key,
+                        mask_color,
+                        flip_h,
+                        flip_v,
+                        status_label,
+                    )
+                    out_jpeg = _PROCESSED_FRAME_CACHE.get(cache_key)
+                    if out_jpeg is None:
+                        if mode_key == "flip":
+                            out_jpeg = await asyncio.to_thread(
+                                automation.detector.flip_jpeg, jpeg_bytes
+                            )
+                        else:
+                            out_jpeg, _ = await asyncio.to_thread(
+                                automation.detector.annotate_jpeg,
+                                jpeg_bytes,
+                                status_label,
+                                mask_color,
+                                update_state=False,
+                            )
+                        if len(_PROCESSED_FRAME_CACHE) >= _PROCESSED_FRAME_CACHE_MAX:
+                            _PROCESSED_FRAME_CACHE.clear()
+                        _PROCESSED_FRAME_CACHE[cache_key] = out_jpeg
+
                     yield (
                         b"--frame\r\n"
                         b"Content-Type: image/jpeg\r\n"
@@ -504,16 +584,27 @@ async def get_camera_stream(
 
 @app.websocket("/ws/arm")
 async def arm_websocket(websocket: WebSocket) -> None:
+    origin = websocket.headers.get("origin")
+    if (
+        origin is not None
+        and "*" not in settings.cors_origins
+        and origin not in settings.cors_origins
+    ):
+        await websocket.close(code=1008)
+        return
+
     await websocket.accept()
-    manager.clients.add(websocket)
+    manager.register_client(websocket)
     try:
-        await websocket.send_text(manager.driver.get_telemetry().model_dump_json())
+        await manager.send_to_client(
+            websocket, manager.driver.get_telemetry().model_dump_json()
+        )
         while True:
             raw_msg = await websocket.receive_text()
             response = await manager.handle_command(raw_msg)
             if response is not None:
-                await websocket.send_text(response.model_dump_json())
-    except WebSocketDisconnect:
+                await manager.send_to_client(websocket, response.model_dump_json())
+    except (WebSocketDisconnect, RuntimeError):
         pass
     finally:
-        manager.clients.discard(websocket)
+        manager.unregister_client(websocket)

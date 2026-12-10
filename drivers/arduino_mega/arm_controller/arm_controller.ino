@@ -19,6 +19,7 @@
  */
 
 #include <Servo.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include "config.h"
@@ -51,6 +52,25 @@ float clampFloat(float val, float minVal, float maxVal) {
   return val;
 }
 
+bool parseFloatStrict(const char* token, float& out) {
+  if (token == nullptr || *token == '\0') {
+    return false;
+  }
+  char* endptr = nullptr;
+  double val = strtod(token, &endptr);
+  if (endptr == token) {
+    return false;
+  }
+  while (*endptr == ' ' || *endptr == '\t') {
+    ++endptr;
+  }
+  if (*endptr != '\0' || !isfinite(val)) {
+    return false;
+  }
+  out = (float)val;
+  return true;
+}
+
 const char* stateToString(ArmState s) {
   switch (s) {
     case STATE_READY: return "READY";
@@ -60,13 +80,19 @@ const char* stateToString(ArmState s) {
   }
 }
 
+void writeServo(uint8_t i) {
+  int deg = (int)(currentAngles[i] + 0.5f);
+  if (invertServo[i]) {
+    deg = 180 - deg;
+  }
+  if (deg < 0) deg = 0;
+  if (deg > 180) deg = 180;
+  servos[i].write(deg);
+}
+
 void writeServos() {
   for (uint8_t i = 0; i < NUM_JOINTS; ++i) {
-    int deg = (int)(currentAngles[i] + 0.5f);
-    if (invertServo[i]) {
-      deg = 180 - deg;
-    }
-    servos[i].write(deg);
+    writeServo(i);
   }
 }
 
@@ -91,7 +117,12 @@ void handleMoveCommand(char* payload) {
   char* token = strtok(payload, ",");
 
   while (token != nullptr && count < (NUM_JOINTS + 1)) {
-    parsed[count++] = (float)atof(token);
+    float val = 0.0f;
+    if (!parseFloatStrict(token, val)) {
+      Serial.println("<ERR:BAD_ARG>");
+      return;
+    }
+    parsed[count++] = val;
     token = strtok(nullptr, ",");
   }
 
@@ -147,12 +178,30 @@ void handleResetCommand() {
 }
 
 void handleInvertCommand(char* payload) {
+  if (armState == STATE_ESTOPPED) {
+    Serial.println("<ERR:ESTOPPED>");
+    return;
+  }
+
   bool parsed[NUM_JOINTS];
   uint8_t count = 0;
   char* token = strtok(payload, ",");
 
   while (token != nullptr && count < NUM_JOINTS) {
-    parsed[count++] = (atoi(token) != 0);
+    char* endptr = nullptr;
+    long val = strtol(token, &endptr, 10);
+    if (endptr == token) {
+      Serial.println("<ERR:BAD_ARG>");
+      return;
+    }
+    while (*endptr == ' ' || *endptr == '\t') {
+      ++endptr;
+    }
+    if (*endptr != '\0') {
+      Serial.println("<ERR:BAD_ARG>");
+      return;
+    }
+    parsed[count++] = (val != 0);
     token = strtok(nullptr, ",");
   }
 
@@ -169,12 +218,22 @@ void handleInvertCommand(char* payload) {
 }
 
 void handleLimitsCommand(char* payload) {
+  if (armState == STATE_ESTOPPED) {
+    Serial.println("<ERR:ESTOPPED>");
+    return;
+  }
+
   float parsed[NUM_JOINTS * 2];
   uint8_t count = 0;
   char* token = strtok(payload, ",");
 
   while (token != nullptr && count < (NUM_JOINTS * 2)) {
-    parsed[count++] = (float)atof(token);
+    float val = 0.0f;
+    if (!parseFloatStrict(token, val)) {
+      Serial.println("<ERR:BAD_ARG>");
+      return;
+    }
+    parsed[count++] = val;
     token = strtok(nullptr, ",");
   }
 
@@ -183,15 +242,20 @@ void handleLimitsCommand(char* payload) {
     return;
   }
 
+  bool needsMove = false;
   for (uint8_t i = 0; i < NUM_JOINTS; ++i) {
     float lo = clampFloat(parsed[i * 2], 0.0f, 180.0f);
     float hi = clampFloat(parsed[i * 2 + 1], lo, 180.0f);
     minAngles[i] = lo;
     maxAngles[i] = hi;
-    currentAngles[i] = clampFloat(currentAngles[i], lo, hi);
     targetAngles[i] = clampFloat(targetAngles[i], lo, hi);
+    if (fabs(targetAngles[i] - currentAngles[i]) > 0.05f) {
+      needsMove = true;
+    }
   }
-  writeServos();
+  if (needsMove) {
+    armState = STATE_MOVING;
+  }
   Serial.println("<OK:L>");
 }
 
@@ -249,6 +313,9 @@ void updateMotion(unsigned long nowMs) {
   }
 
   float dt = (nowMs - lastServoUpdateMs) / 1000.0f;
+  if (dt > 0.1f) {
+    dt = 0.1f;
+  }
   lastServoUpdateMs = nowMs;
 
   if (armState == STATE_ESTOPPED) {
@@ -272,8 +339,12 @@ void updateMotion(unsigned long nowMs) {
     }
   }
 
-  writeServos();
-  armState = anyMoving ? STATE_MOVING : STATE_READY;
+  ArmState nextState = anyMoving ? STATE_MOVING : STATE_READY;
+  bool stateChanged = (nextState != armState);
+  armState = nextState;
+  if (anyMoving || stateChanged) {
+    writeServos();
+  }
 }
 
 void setup() {
@@ -286,10 +357,11 @@ void setup() {
     float home = clampFloat(HOME_ANGLES[i], minAngles[i], maxAngles[i]);
     currentAngles[i] = home;
     targetAngles[i] = home;
-    servos[i].attach(SERVO_PINS[i]);
+    // Write initial home position before attach() to avoid 90-degree power-on twitch
+    writeServo(i);
+    servos[i].attach(SERVO_PINS[i], SERVO_MIN_US, SERVO_MAX_US);
   }
 
-  writeServos();
   lastServoUpdateMs = millis();
   lastTelemetryMs = millis();
 

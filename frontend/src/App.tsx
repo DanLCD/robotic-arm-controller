@@ -14,6 +14,7 @@ import type { AutomationMode } from './types/automation';
 const API_BASE = import.meta.env.VITE_API_BASE ?? '';
 const INITIAL_ANGLES = DEFAULT_JOINTS.map((j) => j.home_angle);
 const SPATIAL_SEND_THROTTLE_MS = 80; // ~12 Hz max while dragging
+const JOINT_SEND_THROTTLE_MS = 60; // ~16 Hz max while dragging sliders
 
 export function App() {
   const {
@@ -41,6 +42,29 @@ export function App() {
   const [colorModalOpen, setColorModalOpen] = useState<boolean>(false);
   const [settingsVersion, setSettingsVersion] = useState<number>(0);
   const lastSpatialSendRef = useRef<number>(0);
+  const hasSyncedRef = useRef<boolean>(false);
+  const targetAnglesRef = useRef<number[]>(INITIAL_ANGLES);
+  const lastJointSendRef = useRef<number>(0);
+  const jointThrottleTimerRef = useRef<number | null>(null);
+  const speedDpsRef = useRef<number>(speedDps);
+  speedDpsRef.current = speedDps;
+
+  const updateTargetAngles = useCallback((next: number[] | ((prev: number[]) => number[])) => {
+    setTargetAngles((prev) => {
+      const resolved = typeof next === 'function' ? next(prev) : next;
+      targetAnglesRef.current = resolved;
+      return resolved;
+    });
+  }, []);
+
+  const clearJointThrottle = useCallback(() => {
+    if (jointThrottleTimerRef.current !== null) {
+      window.clearTimeout(jointThrottleTimerRef.current);
+      jointThrottleTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearJointThrottle, [clearJointThrottle]);
 
   useEffect(() => {
     let active = true;
@@ -69,52 +93,107 @@ export function App() {
   const cameraSessionKey = `${driver}:${telemetry?.port ?? ''}:${armState === 'DISCONNECTED' ? 'off' : 'on'}`;
 
   useEffect(() => {
-    if (!telemetry?.targets) return;
-    if (telemetry.state === 'ESTOPPED' || sidebarTab !== 'joints') {
-      setTargetAngles(telemetry.targets);
+    if (!connected) {
+      hasSyncedRef.current = false;
+      clearJointThrottle();
     }
-  }, [telemetry, sidebarTab]);
+  }, [connected, clearJointThrottle]);
+
+  useEffect(() => {
+    if (!telemetry) return;
+    const synced = telemetry.targets ?? telemetry.angles;
+    if (!synced) return;
+    if (!hasSyncedRef.current) {
+      hasSyncedRef.current = true;
+      updateTargetAngles(synced);
+      return;
+    }
+    if (telemetry.state === 'ESTOPPED' || sidebarTab !== 'joints') {
+      updateTargetAngles(synced);
+    }
+  }, [telemetry, sidebarTab, updateTargetAngles]);
 
   const handleTabChange = (nextTab: 'joints' | 'automation') => {
     if (nextTab === 'joints' && telemetry) {
-      setTargetAngles(telemetry.targets ?? telemetry.angles);
+      updateTargetAngles(telemetry.targets ?? telemetry.angles);
     }
     setSidebarTab(nextTab);
   };
 
-  const handleAngleChange = (index: number, value: number) => {
-    const next = [...targetAngles];
-    next[index] = value;
-    setTargetAngles(next);
-    sendJoints(next, speedDps);
-  };
+  const handleAngleChange = useCallback(
+    (index: number, value: number) => {
+      const next = [...targetAnglesRef.current];
+      next[index] = value;
+      targetAnglesRef.current = next;
+      setTargetAngles(next);
+
+      const now = performance.now();
+      const elapsed = now - lastJointSendRef.current;
+      if (elapsed >= JOINT_SEND_THROTTLE_MS) {
+        clearJointThrottle();
+        lastJointSendRef.current = now;
+        sendJoints(next, speedDpsRef.current);
+      } else if (jointThrottleTimerRef.current === null) {
+        jointThrottleTimerRef.current = window.setTimeout(() => {
+          jointThrottleTimerRef.current = null;
+          lastJointSendRef.current = performance.now();
+          sendJoints(targetAnglesRef.current, speedDpsRef.current);
+        }, JOINT_SEND_THROTTLE_MS - elapsed);
+      }
+    },
+    [clearJointThrottle, sendJoints]
+  );
+
+  const handleAngleCommit = useCallback(
+    (index: number, value: number) => {
+      clearJointThrottle();
+      const next = [...targetAnglesRef.current];
+      next[index] = value;
+      targetAnglesRef.current = next;
+      setTargetAngles(next);
+      lastJointSendRef.current = performance.now();
+      sendJoints(next, speedDpsRef.current);
+    },
+    [clearJointThrottle, sendJoints]
+  );
 
   const handleSpeedChange = (speed: number) => {
     setSpeedDps(speed);
-    sendJoints(targetAngles, speed);
+    speedDpsRef.current = speed;
+    if (armState === 'MOVING') {
+      sendJoints(targetAnglesRef.current, speed);
+    }
   };
 
   const handleHome = () => {
-    setTargetAngles(joints.map((j) => j.home_angle));
+    clearJointThrottle();
+    updateTargetAngles(joints.map((j) => j.home_angle));
     sendHome();
   };
 
   const handleSpatialSolve = useCallback(
     (solution: IKSolution, isFinal: boolean) => {
-      setTargetAngles(solution.angles);
+      updateTargetAngles(solution.angles);
       if (!liveSync) return;
 
       const now = performance.now();
       if (isFinal || now - lastSpatialSendRef.current >= SPATIAL_SEND_THROTTLE_MS) {
         lastSpatialSendRef.current = now;
-        sendJoints(solution.angles, speedDps);
+        sendJoints(solution.angles, speedDpsRef.current);
       }
     },
-    [liveSync, sendJoints, speedDps]
+    [liveSync, sendJoints, updateTargetAngles]
   );
 
   const viewportAngles =
     controlMode === 'spatial' && !liveSync ? targetAngles : liveAngles;
+
+  const viewportContainerClass =
+    sidebarTab === 'joints'
+      ? 'flex-1 min-h-0'
+      : automationMode === 'arm_pick'
+        ? 'min-h-0 w-full lg:w-[40%]'
+        : 'hidden';
 
   return (
     <div className="flex min-h-screen flex-col bg-[#141415] text-[#ededed] lg:h-screen lg:overflow-hidden">
@@ -142,56 +221,42 @@ export function App() {
         {/* Main Stage: Full-Height 3D Viewport / Embedded Camera + Status Bar */}
         <section className="flex flex-1 min-h-0 flex-col gap-3">
           <div className="flex flex-1 min-h-0 flex-col gap-3 lg:flex-row">
-            {sidebarTab === 'joints' ? (
-              <div className="flex-1 min-h-0">
-                <Arm3DViewport
-                  joints={joints}
-                  angles={viewportAngles}
-                  state={armState}
-                  controlMode={controlMode}
-                  locked={locked}
-                  liveSync={liveSync}
-                  onLiveSyncChange={setLiveSync}
-                  onSendPose={() => sendJoints(targetAngles, speedDps)}
-                  onSpatialSolve={handleSpatialSolve}
+            <div className={viewportContainerClass}>
+              <Arm3DViewport
+                joints={joints}
+                angles={viewportAngles}
+                state={armState}
+                controlMode={controlMode}
+                locked={locked}
+                liveSync={liveSync}
+                onLiveSyncChange={setLiveSync}
+                onSendPose={() => sendJoints(targetAnglesRef.current, speedDps)}
+                onSpatialSolve={handleSpatialSolve}
+              />
+            </div>
+            {sidebarTab === 'automation' && (
+              <div
+                className={
+                  automationMode === 'arm_pick'
+                    ? 'min-h-0 w-full lg:w-[60%]'
+                    : 'flex-1 min-h-0'
+                }
+              >
+                <EmbeddedCameraView
+                  available={!colorModalOpen && !settingsOpen && (telemetry?.camera_available ?? false)}
+                  streamUrl={!colorModalOpen && !settingsOpen && telemetry?.camera_available ? '/api/camera/stream' : null}
+                  sessionKey={cameraSessionKey}
                 />
               </div>
-            ) : (
-              <>
-                {automationMode === 'arm_pick' && (
-                  <div className="min-h-0 w-full lg:w-[40%]">
-                    <Arm3DViewport
-                      joints={joints}
-                      angles={viewportAngles}
-                      state={armState}
-                      controlMode={controlMode}
-                      locked={locked}
-                      liveSync={liveSync}
-                      onLiveSyncChange={setLiveSync}
-                      onSendPose={() => sendJoints(targetAngles, speedDps)}
-                      onSpatialSolve={handleSpatialSolve}
-                    />
-                  </div>
-                )}
-                <div
-                  className={
-                    automationMode === 'arm_pick'
-                      ? 'min-h-0 w-full lg:w-[60%]'
-                      : 'flex-1 min-h-0'
-                  }
-                >
-                  <EmbeddedCameraView
-                    available={!colorModalOpen && !settingsOpen && (telemetry?.camera_available ?? false)}
-                    streamUrl={!colorModalOpen && !settingsOpen && telemetry?.camera_available ? '/api/camera/stream' : null}
-                    sessionKey={cameraSessionKey}
-                  />
-                </div>
-              </>
             )}
           </div>
 
           {/* Quiet Status Bar pinned below viewport */}
-          <div className="flex h-10 shrink-0 items-center justify-between gap-4 rounded-xl border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-4 text-xs">
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex h-10 shrink-0 items-center justify-between gap-4 rounded-xl border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-4 text-xs"
+          >
             <div className="truncate font-mono">
               {lastLog ? (
                 <span
@@ -213,9 +278,15 @@ export function App() {
 
         {/* Fixed-Width Right Sidebar: Joints | Automation */}
         <aside className="flex min-h-0 w-full shrink-0 flex-col gap-2 lg:w-[320px]">
-          <div className="flex h-8 shrink-0 items-center rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#19191b] p-1">
+          <div
+            role="tablist"
+            aria-label="Control sidebar sections"
+            className="flex h-8 shrink-0 items-center rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#19191b] p-1"
+          >
             <button
               type="button"
+              role="tab"
+              aria-selected={sidebarTab === 'joints'}
               onClick={() => handleTabChange('joints')}
               className={`h-6 flex-1 rounded-[5px] text-xs font-medium transition-colors duration-150 ${
                 sidebarTab === 'joints'
@@ -227,6 +298,8 @@ export function App() {
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={sidebarTab === 'automation'}
               onClick={() => handleTabChange('automation')}
               className={`h-6 flex-1 rounded-[5px] text-xs font-medium transition-colors duration-150 ${
                 sidebarTab === 'automation'
@@ -249,6 +322,7 @@ export function App() {
                 connected={connected}
                 spatialMode={controlMode === 'spatial'}
                 onAngleChange={handleAngleChange}
+                onAngleCommit={handleAngleCommit}
                 onSpeedChange={handleSpeedChange}
               />
             ) : (
@@ -259,7 +333,7 @@ export function App() {
                   liveAngles={liveAngles}
                   settingsVersion={settingsVersion}
                   onModeChange={setAutomationMode}
-                  onPoseApplied={(angles) => setTargetAngles(angles)}
+                  onPoseApplied={(angles) => updateTargetAngles(angles)}
                   onOpenColorCalibration={() => setColorModalOpen(true)}
                 />
               </div>
@@ -296,7 +370,7 @@ export function App() {
         onSaved={(updatedJoints) => {
           setJoints(updatedJoints);
           setSettingsVersion((v) => v + 1);
-          setTargetAngles((prev) =>
+          updateTargetAngles((prev) =>
             prev.map((a, i) => {
               const cfg = updatedJoints[i];
               return cfg ? Math.max(cfg.min_angle, Math.min(cfg.max_angle, a)) : a;

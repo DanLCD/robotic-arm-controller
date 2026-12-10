@@ -12,7 +12,7 @@ from app.drivers.base import ArmDriver, CameraStreamProvider
 from app.drivers.pi_bluetooth import PiBluetoothDriver
 from app.drivers.pi_edge import PiEdgeDriver
 from app.drivers.serial_mega import SerialMegaDriver
-from app.models import ArmTelemetry, DriverType
+from app.models import ArmState, ArmTelemetry, DriverType
 
 logger = logging.getLogger(__name__)
 
@@ -119,9 +119,13 @@ class HybridMegaPiDriver(ArmDriver):
             self._pi.estop(),
             return_exceptions=True,
         )
+        errors: list[str] = []
         for label, res in zip(("Arduino Mega", "Raspberry Pi"), results):
             if isinstance(res, Exception):
                 logger.warning("E-Stop error on %s: %s", label, res)
+                errors.append(f"{label}: {res}")
+        if errors:
+            raise RuntimeError(f"E-Stop failed on {'; '.join(errors)}")
 
     async def reset(self) -> None:
         await self._arm.reset()
@@ -143,11 +147,17 @@ class HybridMegaPiDriver(ArmDriver):
         arm_tel = self._arm.get_telemetry()
         pi_tel = self._pi.get_telemetry()
         pi_online = pi_tel.state != "DISCONNECTED"
+        if arm_tel.state == "DISCONNECTED":
+            combined_state: ArmState = "DISCONNECTED"
+        elif arm_tel.state == "ESTOPPED" or pi_tel.state == "ESTOPPED":
+            combined_state = "ESTOPPED"
+        else:
+            combined_state = arm_tel.state
         return ArmTelemetry(
             angles=arm_tel.angles,
             targets=arm_tel.targets,
             speed_dps=arm_tel.speed_dps,
-            state=arm_tel.state,
+            state=combined_state,
             driver=self.driver_type,
             port=self._format_port_label(arm_tel.port, pi_tel.port),
             camera_available=bool(self.camera.is_available()) if self.camera is not None else False,

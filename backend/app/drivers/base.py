@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
+import math
 from typing import Any
 from app.config import DEFAULT_JOINTS, JointConfig, settings
 from app.models import ArmTelemetry, DriverType
@@ -7,20 +8,27 @@ from app.models import ArmTelemetry, DriverType
 
 def clamp_angles(
     angles: list[float],
-    joints: list[JointConfig] = DEFAULT_JOINTS,
+    joints: list[JointConfig] | None = None,
 ) -> list[float]:
     """Clamp each joint angle to its configured mechanical [min_angle, max_angle] range."""
-    if len(angles) != len(joints):
-        raise ValueError(f"Expected {len(joints)} joint angles, got {len(angles)}")
-    return [
-        round(max(j.min_angle, min(j.max_angle, float(a))), 2)
-        for a, j in zip(angles, joints)
-    ]
+    active_joints = DEFAULT_JOINTS if joints is None else joints
+    if len(angles) != len(active_joints):
+        raise ValueError(f"Expected {len(active_joints)} joint angles, got {len(angles)}")
+    clamped: list[float] = []
+    for a, j in zip(angles, active_joints):
+        val = float(a)
+        if not math.isfinite(val):
+            raise ValueError(f"Joint angle must be finite, got {a!r}")
+        clamped.append(round(max(j.min_angle, min(j.max_angle, val)), 2))
+    return clamped
 
 
 def clamp_speed(speed_dps: float) -> float:
     """Clamp motion speed to configured safe bounds."""
-    return round(max(settings.min_speed_dps, min(settings.max_speed_dps, float(speed_dps))), 2)
+    val = float(speed_dps)
+    if not math.isfinite(val):
+        raise ValueError(f"Speed must be finite, got {speed_dps!r}")
+    return round(max(settings.min_speed_dps, min(settings.max_speed_dps, val)), 2)
 
 
 class ArmDriver(ABC):

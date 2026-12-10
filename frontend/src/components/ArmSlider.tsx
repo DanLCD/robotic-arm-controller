@@ -45,6 +45,13 @@ export function ArmSlider({
 
   latestValRef.current = value;
 
+  useEffect(() => {
+    if (disabled && draggingRef.current) {
+      draggingRef.current = false;
+      setIsDragging(false);
+    }
+  }, [disabled]);
+
   const range = max - min;
   const clampedVal = Math.max(min, Math.min(max, value));
   const pct = range > 0 ? ((clampedVal - min) / range) * 100 : 0;
@@ -89,7 +96,9 @@ export function ArmSlider({
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
-    onCommit?.(latestValRef.current);
+    if (!disabled) {
+      onCommit?.(latestValRef.current);
+    }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -219,6 +228,7 @@ export function InlineNumericValue({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const finishedRef = useRef(false);
 
   useEffect(() => {
     if (editing && inputRef.current) {
@@ -231,16 +241,25 @@ export function InlineNumericValue({
 
   const startEditing = () => {
     if (disabled) return;
+    finishedRef.current = false;
     setDraft(formatted);
     setEditing(true);
   };
 
   const commit = () => {
+    if (finishedRef.current) return;
+    finishedRef.current = true;
     setEditing(false);
     const parsed = parseFloat(draft);
     if (Number.isNaN(parsed)) return;
     const next = clampAndSnap(parsed, min, max, step);
     onCommit(next);
+  };
+
+  const cancel = () => {
+    if (finishedRef.current) return;
+    finishedRef.current = true;
+    setEditing(false);
   };
 
   if (editing) {
@@ -259,12 +278,12 @@ export function InlineNumericValue({
               commit();
             } else if (e.key === 'Escape') {
               e.preventDefault();
-              setEditing(false);
+              cancel();
             }
           }}
           aria-label={ariaLabel}
           style={{ width: `${Math.max(3, draft.length + 1)}ch` }}
-          className="rounded bg-[#232325] px-1 text-right font-mono tabular-nums text-white outline-none focus:outline-none focus-visible:outline-none"
+          className="rounded bg-[#232325] px-1 text-right font-mono tabular-nums text-white ring-1 ring-[#e5a93c]/80 focus:outline-none focus:ring-2 focus:ring-[#e5a93c]"
         />
         {unit && (
           <span className={unitGap ? 'ml-1 text-[#a1a1a6]' : 'text-[#a1a1a6]'}>{unit}</span>

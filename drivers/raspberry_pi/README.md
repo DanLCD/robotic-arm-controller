@@ -23,13 +23,14 @@ Runs on the Raspberry Pi Model 3B+ to drive all 6 heavy-duty servos using **hard
 | **GND** | Common Ground | Brown / Black | `GND` | **Pin 14 / 30 / 34 / 39** | — |
 
 ### Power Safety (Critical)
-- **Never** power heavy-duty servos from the Raspberry Pi's `5V` (Pins 2 & 4) or `3.3V` pins — peak servo current will brown out or damage the Pi.
-- Connect all 6 servo **VCC (Red)** wires to an external regulated **5V–7.4V DC power supply** (rated for 10A+ peak).
-- Connect all 6 servo **GND (Brown/Black)** wires to the external power supply's `GND` **AND** run one jumper wire from that same `GND` rail to Raspberry Pi **Physical Pin 14 (`GND`)** (common ground reference for PWM signals).
-- *(Optional)* Most heavy-duty servos accept 3.3V PWM logic directly from the Pi GPIO pins. If a specific servo needs 5V logic, place a simple 3.3V→5V logic level shifter on the 6 signal lines.
+- **Never** power servos from the Raspberry Pi's `5V` (Pins 2 & 4) or `3.3V` pins — peak servo current will brown out or damage the Pi.
+- When driving all **9 servos** from the Pi (**6 heavy-duty arm servos + 3 sorting diverter gate servos**), connect all 9 servo **VCC (Red)** wires to an external regulated **5V–7.4V DC power supply** (rated for **15A+ peak** for 9 servos, or **10A+ peak** for 6 arm servos + separate 5V rail for the 3 gate servos).
+- Connect all servo **GND (Brown/Black)** wires to the external power supply's `GND` **AND** run a jumper wire from that same `GND` rail to Raspberry Pi **Physical Pin 14 / 30 / 34 / 39 (`GND`)** (common ground reference for PWM signals).
+- *(Optional)* Most heavy-duty servos accept 3.3V PWM logic directly from the Pi GPIO pins. If a specific servo needs 5V logic, place a simple 3.3V→5V logic level shifter on the signal lines.
 
 ### Camera Connection
-- **CSI Ribbon Camera (Pi Camera v2 / v3)**: Connect to the `CAMERA` CSI port between the HDMI and 3.5mm audio jacks on the Pi 3B+ (blue side of ribbon facing the Ethernet/USB ports). Handled automatically by `Picamera2`.
+- **CSI Ribbon Camera (Pi Camera v1 OV5647 / v2 IMX219 / v3 IMX708)**: Connect to the `CAMERA` CSI port between the HDMI and 3.5mm audio jacks on the Pi 3B+ (blue side of ribbon facing the Ethernet/USB ports). Handled automatically by `Picamera2`.
+  - **Tuning File**: `Picamera2` uses its default sensor tuning automatically (so Pi Camera v2/v3 work out of the box) and auto-loads `ov5647_noir.json` only when an `ov5647` sensor is detected. To force a specific libcamera tuning file, set `CAMERA_TUNING_FILE` before starting the server (e.g., `CAMERA_TUNING_FILE=ov5647_noir.json ./start_pi.sh`).
 - **USB Webcam**: Plug into any of the four USB-A ports. If using a USB webcam instead of CSI, install `opencv-python-headless` inside `.venv`:
   ```bash
   .venv/bin/pip install opencv-python-headless
@@ -65,13 +66,14 @@ Runs on the Raspberry Pi Model 3B+ to drive all 6 heavy-duty servos using **hard
 
 ## Connecting Over Bluetooth (No Wi-Fi Required)
 
-The Raspberry Pi 3B+ edge server also runs a built-in **Bluetooth Classic SPP (RFCOMM channel 1)** listener automatically alongside the Wi-Fi server — supporting 6-DOF control, 20 Hz telemetry, E-Stop, and a live low-bandwidth MJPEG camera feed (`320×240 @ ~6 FPS`).
+The Raspberry Pi 3B+ edge server also runs a built-in **Bluetooth Classic SPP (RFCOMM channel 1)** listener automatically alongside the Wi-Fi server — supporting 6-DOF control, joint limits & inversions, conveyor/gates, 20 Hz telemetry, E-Stop, and an on-demand low-bandwidth MJPEG camera feed (`240×180 @ 3.5 FPS`).
 
 1. **One-time Bluetooth setup on the Raspberry Pi**:
    ```bash
    chmod +x bluetooth_setup.sh
    ./bluetooth_setup.sh
    ```
+   *(Optional)* Override the default pairing PIN (`1524`) with `BT_PIN=<your-pin> ./bluetooth_setup.sh`.
 2. **Pair on Windows PC**:
    - Open **Settings → Bluetooth & devices → Add device → Bluetooth** and pair with **`raspberrypi`** using PIN **`1524`**.
    - Open **More Bluetooth settings → COM Ports** tab and note the **Outgoing** COM port (e.g., `COM5 — Standard Serial over Bluetooth link`).

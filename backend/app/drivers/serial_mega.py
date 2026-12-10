@@ -6,7 +6,7 @@ from typing import Any
 import serial
 import serial.tools.list_ports
 
-from app.config import DEFAULT_JOINTS, settings
+from app.config import DEFAULT_JOINTS, JointConfig, settings
 from app.drivers.base import ArmDriver, clamp_angles, clamp_speed
 from app.models import ArmState, ArmTelemetry, DriverType, SerialPortInfo
 
@@ -97,24 +97,37 @@ class SerialMegaDriver(ArmDriver):
             write_timeout=1.0,
         )
         # Arduino Mega resets on serial open; allow brief bootloader settle
-        await asyncio.sleep(1.8)
         try:
-            await asyncio.to_thread(self._serial.reset_input_buffer)
-            await asyncio.to_thread(self._serial.reset_output_buffer)
-        except Exception:
-            logger.debug("Could not flush buffers on %s", self._port)
-        self._running = True
-        self._state = "READY"
-        self._reader_task = asyncio.create_task(self._read_loop())
-        try:
-            await self.sync_joint_config(DEFAULT_JOINTS)
-        except Exception:
-            logger.debug("Could not sync initial joint config to Arduino Mega")
+            await asyncio.sleep(1.8)
+            try:
+                await asyncio.to_thread(self._serial.reset_input_buffer)
+                await asyncio.to_thread(self._serial.reset_output_buffer)
+            except Exception:
+                logger.debug("Could not flush buffers on %s", self._port)
+            self._running = True
+            self._state = "READY"
+            self._reader_task = asyncio.create_task(self._read_loop())
+            try:
+                await self.sync_joint_config(DEFAULT_JOINTS)
+            except Exception:
+                logger.debug("Could not sync initial joint config to Arduino Mega")
+        except BaseException:
+            self._running = False
+            self._state = "DISCONNECTED"
+            await self._close_serial_handle()
+            raise
 
     async def _close_serial_handle(self) -> None:
         ser = self._serial
         self._serial = None
         if ser is not None:
+            try:
+                if hasattr(ser, "cancel_read"):
+                    ser.cancel_read()
+                if hasattr(ser, "cancel_write"):
+                    ser.cancel_write()
+            except Exception:
+                pass
             try:
                 await asyncio.to_thread(ser.close)
             except Exception:
@@ -164,7 +177,7 @@ class SerialMegaDriver(ArmDriver):
         home_angles = [j.home_angle for j in DEFAULT_JOINTS]
         await self.set_joints(home_angles, settings.default_speed_dps)
 
-    async def sync_joint_config(self, joints: list) -> None:
+    async def sync_joint_config(self, joints: list[JointConfig]) -> None:
         if self._serial is None or not self._serial.is_open or self._state == "DISCONNECTED":
             return
         limits_csv = ",".join(f"{float(j.min_angle):.1f},{float(j.max_angle):.1f}" for j in joints)
@@ -173,6 +186,8 @@ class SerialMegaDriver(ArmDriver):
         await self._send_raw(f"<I:{flags_csv}>\n".encode("ascii"))
 
     async def estop(self) -> None:
+        if self._serial is None or not self._serial.is_open or self._state == "DISCONNECTED":
+            raise RuntimeError(f"Serial port {self._port} is disconnected; click Reconnect")
         self._state = "ESTOPPED"
         self._targets = list(self._angles)
         await self._send_raw(b"<E>\n")
@@ -200,10 +215,19 @@ class SerialMegaDriver(ArmDriver):
                 if not chunk:
                     continue
                 buffer += chunk.decode("ascii", errors="ignore")
-                while "<" in buffer and ">" in buffer:
-                    start = buffer.index("<")
-                    end = buffer.index(">", start)
-                    frame = buffer[start + 1 : end]
+                while True:
+                    start = buffer.find("<")
+                    if start == -1:
+                        buffer = ""
+                        break
+                    if start > 0:
+                        buffer = buffer[start:]
+                    end = buffer.find(">", 1)
+                    if end == -1:
+                        if len(buffer) > 4096:
+                            buffer = ""
+                        break
+                    frame = buffer[1:end]
                     buffer = buffer[end + 1 :]
                     self._handle_frame(frame)
             except asyncio.CancelledError:

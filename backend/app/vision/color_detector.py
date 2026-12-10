@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import threading
 from typing import Literal
 
 import cv2
@@ -31,6 +32,44 @@ BGR_DRAW_COLORS: dict[BottleColor, tuple[int, int, int]] = {
     "yellow": (60, 169, 229), # #e5a93c
 }
 
+_MORPH_KERNEL = np.ones((5, 5), np.uint8)
+
+
+def _clone_hsv_ranges(
+    hsv_ranges: dict[BottleColor, HsvRangeList],
+) -> dict[BottleColor, HsvRangeList]:
+    return {
+        color: [[list(bound) for bound in rng] for rng in ranges]
+        for color, ranges in hsv_ranges.items()
+    }
+
+
+def _compile_hsv_ranges(
+    hsv_ranges: dict[BottleColor, HsvRangeList],
+) -> dict[BottleColor, list[tuple[np.ndarray, np.ndarray]]]:
+    return {
+        color: [
+            (np.array(low, dtype=np.uint8), np.array(high, dtype=np.uint8))
+            for low, high in ranges
+        ]
+        for color, ranges in hsv_ranges.items()
+    }
+
+
+def _roi_to_pixels(
+    w: int,
+    h: int,
+    roi: tuple[float, float, float, float],
+) -> tuple[int, int, int, int]:
+    """Convert normalized ROI (x1, y1, x2, y2) to clamped pixel coordinates."""
+    if w <= 0 or h <= 0:
+        return (0, 0, 0, 0)
+    x1 = max(0, min(w - 1, int(roi[0] * w)))
+    y1 = max(0, min(h - 1, int(roi[1] * h)))
+    x2 = max(x1 + 1, min(w, int(roi[2] * w)))
+    y2 = max(y1 + 1, min(h, int(roi[3] * h)))
+    return (x1, y1, x2, y2)
+
 
 def apply_camera_flip(
     frame_bgr: np.ndarray,
@@ -57,8 +96,7 @@ def sample_hsv_from_bgr(
     two sub-ranges when the sampled hue band crosses 0/179.
     """
     h, w = frame_bgr.shape[:2]
-    rx1, ry1 = int(roi[0] * w), int(roi[1] * h)
-    rx2, ry2 = int(roi[2] * w), int(roi[3] * h)
+    rx1, ry1, rx2, ry2 = _roi_to_pixels(w, h, roi)
     rw, rh = max(4, rx2 - rx1), max(4, ry2 - ry1)
 
     # Sample inner 50% patch centered inside ROI where the bottle sits
@@ -67,13 +105,17 @@ def sample_hsv_from_bgr(
     sx2 = min(w, rx2 - rw // 4)
     sy2 = min(h, ry2 - rh // 4)
     patch = frame_bgr[sy1:max(sy1 + 2, sy2), sx1:max(sx1 + 2, sx2)]
+    if patch.size == 0:
+        raise ValueError("Not enough vivid color pixels in ROI to calibrate")
 
     blurred = cv2.GaussianBlur(patch, (5, 5), 0)
     hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV).reshape(-1, 3)
 
-    # Prefer colorful pixels (filter out dark/gray belt background if enough colored pixels exist)
+    # Prefer colorful pixels (filter out dark/gray belt background)
     vivid = hsv[(hsv[:, 1] >= 35) & (hsv[:, 2] >= 35)]
-    pts = vivid if len(vivid) >= max(20, len(hsv) // 10) else hsv
+    if len(vivid) < 10:
+        raise ValueError("Not enough vivid color pixels in ROI to calibrate")
+    pts = vivid
 
     # Circular mean for Hue in [0, 180)
     angles = pts[:, 0].astype(np.float64) * (2.0 * np.pi / 180.0)
@@ -127,13 +169,17 @@ class BottleColorDetector:
         flip_h: bool = False,
         flip_v: bool = False,
     ) -> None:
-        self.roi = roi
+        self._lock = threading.RLock()
+        self.roi = tuple(float(v) for v in roi)  # type: ignore[assignment]
         self.min_area_pct = min_area_pct
         self.confirm_frames = confirm_frames
-        self.flip_h = flip_h
-        self.flip_v = flip_v
-        self.hsv_ranges: dict[BottleColor, HsvRangeList] = (
-            hsv_ranges if hsv_ranges is not None else {k: [list(r) for r in v] for k, v in DEFAULT_HSV_RANGES.items()}
+        self.flip_h = bool(flip_h)
+        self.flip_v = bool(flip_v)
+        self.hsv_ranges: dict[BottleColor, HsvRangeList] = _clone_hsv_ranges(
+            hsv_ranges if hsv_ranges is not None else DEFAULT_HSV_RANGES
+        )
+        self._compiled_hsv: dict[BottleColor, list[tuple[np.ndarray, np.ndarray]]] = (
+            _compile_hsv_ranges(self.hsv_ranges)
         )
 
         self._candidate: BottleColor | None = None
@@ -142,10 +188,11 @@ class BottleColorDetector:
         self._empty_streak: int = 0
 
     def reset(self) -> None:
-        self._candidate = None
-        self._streak = 0
-        self._latched_color = None
-        self._empty_streak = 0
+        with self._lock:
+            self._candidate = None
+            self._streak = 0
+            self._latched_color = None
+            self._empty_streak = 0
 
     def update_params(
         self,
@@ -156,58 +203,92 @@ class BottleColorDetector:
         flip_h: bool | None = None,
         flip_v: bool | None = None,
     ) -> None:
-        if roi is not None:
-            self.roi = roi
-        if min_area_pct is not None:
-            self.min_area_pct = max(0.5, min(50.0, float(min_area_pct)))
-        if confirm_frames is not None:
-            self.confirm_frames = max(1, min(30, int(confirm_frames)))
-        if hsv_ranges is not None:
-            self.hsv_ranges = hsv_ranges
-        if flip_h is not None:
-            self.flip_h = bool(flip_h)
-        if flip_v is not None:
-            self.flip_v = bool(flip_v)
+        with self._lock:
+            if roi is not None:
+                self.roi = tuple(float(v) for v in roi)  # type: ignore[assignment]
+            if min_area_pct is not None:
+                self.min_area_pct = max(0.5, min(50.0, float(min_area_pct)))
+            if confirm_frames is not None:
+                self.confirm_frames = max(1, min(30, int(confirm_frames)))
+            if hsv_ranges is not None:
+                cloned = _clone_hsv_ranges(hsv_ranges)
+                self.hsv_ranges = cloned
+                self._compiled_hsv = _compile_hsv_ranges(cloned)
+            if flip_h is not None:
+                self.flip_h = bool(flip_h)
+            if flip_v is not None:
+                self.flip_v = bool(flip_v)
+
+    def _snapshot_params(
+        self,
+    ) -> tuple[
+        tuple[float, float, float, float],
+        float,
+        int,
+        dict[BottleColor, list[tuple[np.ndarray, np.ndarray]]],
+        bool,
+        bool,
+    ]:
+        with self._lock:
+            return (
+                self.roi,
+                self.min_area_pct,
+                self.confirm_frames,
+                self._compiled_hsv,
+                self.flip_h,
+                self.flip_v,
+            )
 
     def flip_jpeg(self, jpeg_bytes: bytes) -> bytes:
-        if not self.flip_h and not self.flip_v:
+        with self._lock:
+            flip_h = self.flip_h
+            flip_v = self.flip_v
+        if not flip_h and not flip_v:
             return jpeg_bytes
         arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
         frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
         if frame is None:
             return jpeg_bytes
-        flipped = apply_camera_flip(frame, self.flip_h, self.flip_v)
+        flipped = apply_camera_flip(frame, flip_h, flip_v)
         ok, enc = cv2.imencode(".jpg", flipped, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
         return enc.tobytes() if ok else jpeg_bytes
 
-    def detect_bgr(self, frame_bgr: np.ndarray, *, update_state: bool = True) -> DetectionResult:
+    def _detect_bgr_with_snapshot(
+        self,
+        frame_bgr: np.ndarray,
+        *,
+        roi: tuple[float, float, float, float],
+        min_area_pct: float,
+        confirm_frames: int,
+        compiled_hsv: dict[BottleColor, list[tuple[np.ndarray, np.ndarray]]],
+        update_state: bool = True,
+        return_mask_color: BottleColor | None = None,
+    ) -> tuple[DetectionResult, np.ndarray | None]:
         h, w = frame_bgr.shape[:2]
-        x1 = max(0, min(w - 1, int(self.roi[0] * w)))
-        y1 = max(0, min(h - 1, int(self.roi[1] * h)))
-        x2 = max(x1 + 1, min(w, int(self.roi[2] * w)))
-        y2 = max(y1 + 1, min(h, int(self.roi[3] * h)))
+        x1, y1, x2, y2 = _roi_to_pixels(w, h, roi)
 
         roi_img = frame_bgr[y1:y2, x1:x2]
         roi_area = float((x2 - x1) * (y2 - y1))
         if roi_area <= 0:
-            return DetectionResult(None, 0.0, None, None)
+            return DetectionResult(None, 0.0, None, None), None
 
         blurred = cv2.GaussianBlur(roi_img, (5, 5), 0)
         hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
-        kernel = np.ones((5, 5), np.uint8)
 
         best_color: BottleColor | None = None
         best_area = 0.0
         best_bbox: tuple[int, int, int, int] | None = None
+        requested_mask: np.ndarray | None = None
 
-        for color, ranges in self.hsv_ranges.items():
+        for color, ranges in compiled_hsv.items():
             mask = np.zeros(hsv.shape[:2], dtype=np.uint8)
-            for low, high in ranges:
-                mask = cv2.bitwise_or(
-                    mask, cv2.inRange(hsv, np.array(low, dtype=np.uint8), np.array(high, dtype=np.uint8))
-                )
-            mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
-            mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+            for low_arr, high_arr in ranges:
+                mask = cv2.bitwise_or(mask, cv2.inRange(hsv, low_arr, high_arr))
+            mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, _MORPH_KERNEL)
+            mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, _MORPH_KERNEL)
+
+            if return_mask_color is not None and color == return_mask_color:
+                requested_mask = mask
 
             contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
             if not contours:
@@ -221,7 +302,7 @@ class BottleColorDetector:
                 best_bbox = (x1 + bx, y1 + by, bw, bh)
 
         area_pct = (best_area / roi_area) * 100.0
-        if best_color is None or area_pct < self.min_area_pct:
+        if best_color is None or area_pct < min_area_pct:
             best_color = None
             best_bbox = None
             area_pct = 0.0
@@ -229,39 +310,71 @@ class BottleColorDetector:
         # Debounce & per-bottle latch so one bottle triggers once until it exits ROI
         confirmed_event: BottleColor | None = None
         if update_state:
-            if best_color is None:
-                self._candidate = None
-                self._streak = 0
-                self._empty_streak += 1
-                if self._empty_streak >= 3:
-                    self._latched_color = None
-            else:
-                self._empty_streak = 0
-                if best_color == self._candidate:
-                    self._streak += 1
+            with self._lock:
+                if best_color is None:
+                    self._candidate = None
+                    self._streak = 0
+                    self._empty_streak += 1
+                    if self._empty_streak >= 3:
+                        self._latched_color = None
                 else:
-                    self._candidate = best_color
-                    self._streak = 1
+                    self._empty_streak = 0
+                    if best_color == self._candidate:
+                        self._streak += 1
+                    else:
+                        self._candidate = best_color
+                        self._streak = 1
 
-                if self._streak >= self.confirm_frames and self._latched_color != best_color:
-                    self._latched_color = best_color
-                    confirmed_event = best_color
+                    if self._streak >= confirm_frames and self._latched_color != best_color:
+                        self._latched_color = best_color
+                        confirmed_event = best_color
 
-        return DetectionResult(
-            color=best_color,
-            area_pct=round(area_pct, 1),
-            bbox=best_bbox,
-            confirmed_event=confirmed_event,
+        return (
+            DetectionResult(
+                color=best_color,
+                area_pct=round(area_pct, 1),
+                bbox=best_bbox,
+                confirmed_event=confirmed_event,
+            ),
+            requested_mask,
         )
+
+    def detect_bgr(
+        self,
+        frame_bgr: np.ndarray,
+        *,
+        update_state: bool = True,
+        return_mask_color: BottleColor | None = None,
+    ) -> DetectionResult:
+        roi, min_area_pct, confirm_frames, compiled_hsv, _, _ = self._snapshot_params()
+        res, _ = self._detect_bgr_with_snapshot(
+            frame_bgr,
+            roi=roi,
+            min_area_pct=min_area_pct,
+            confirm_frames=confirm_frames,
+            compiled_hsv=compiled_hsv,
+            update_state=update_state,
+            return_mask_color=return_mask_color,
+        )
+        return res
 
     def detect_jpeg(self, jpeg_bytes: bytes) -> DetectionResult:
         """Decode, apply configured flips, and run stateful bottle detection (no overlay drawing)."""
+        roi, min_area_pct, confirm_frames, compiled_hsv, flip_h, flip_v = self._snapshot_params()
         arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
         frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
         if frame is None:
             return DetectionResult(None, 0.0, None, None)
-        frame = apply_camera_flip(frame, self.flip_h, self.flip_v)
-        return self.detect_bgr(frame, update_state=True)
+        frame = apply_camera_flip(frame, flip_h, flip_v)
+        res, _ = self._detect_bgr_with_snapshot(
+            frame,
+            roi=roi,
+            min_area_pct=min_area_pct,
+            confirm_frames=confirm_frames,
+            compiled_hsv=compiled_hsv,
+            update_state=True,
+        )
+        return res
 
     def annotate_jpeg(
         self,
@@ -271,33 +384,29 @@ class BottleColorDetector:
         *,
         update_state: bool = True,
     ) -> tuple[bytes, DetectionResult]:
+        roi, min_area_pct, confirm_frames, compiled_hsv, flip_h, flip_v = self._snapshot_params()
         arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
         frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
         if frame is None:
             return jpeg_bytes, DetectionResult(None, 0.0, None, None)
 
-        frame = apply_camera_flip(frame, self.flip_h, self.flip_v)
-        res = self.detect_bgr(frame, update_state=update_state)
+        frame = apply_camera_flip(frame, flip_h, flip_v)
+        res, mask = self._detect_bgr_with_snapshot(
+            frame,
+            roi=roi,
+            min_area_pct=min_area_pct,
+            confirm_frames=confirm_frames,
+            compiled_hsv=compiled_hsv,
+            update_state=update_state,
+            return_mask_color=mask_color,
+        )
         h, w = frame.shape[:2]
-        x1, y1 = int(self.roi[0] * w), int(self.roi[1] * h)
-        x2, y2 = int(self.roi[2] * w), int(self.roi[3] * h)
+        x1, y1, x2, y2 = _roi_to_pixels(w, h, roi)
 
         # Optional high-contrast HSV mask preview inside ROI for visual calibration
-        if mask_color is not None and mask_color in self.hsv_ranges and x2 > x1 and y2 > y1:
+        if mask_color is not None and mask is not None and x2 > x1 and y2 > y1:
             roi_img = frame[y1:y2, x1:x2]
-            blurred = cv2.GaussianBlur(roi_img, (5, 5), 0)
-            hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
-            kernel = np.ones((5, 5), np.uint8)
-            mask = np.zeros(hsv.shape[:2], dtype=np.uint8)
-            for low, high in self.hsv_ranges[mask_color]:
-                mask = cv2.bitwise_or(
-                    mask,
-                    cv2.inRange(hsv, np.array(low, dtype=np.uint8), np.array(high, dtype=np.uint8)),
-                )
-            mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
-            mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
-
-            darkened = (roi_img.astype(np.float32) * 0.22).astype(np.uint8)
+            darkened = cv2.convertScaleAbs(roi_img, alpha=0.22)
             highlight = np.full_like(roi_img, BGR_DRAW_COLORS[mask_color], dtype=np.uint8)
             blended_match = cv2.addWeighted(roi_img, 0.45, highlight, 0.55, 0)
             composited = np.where(mask[:, :, None] > 0, blended_match, darkened)

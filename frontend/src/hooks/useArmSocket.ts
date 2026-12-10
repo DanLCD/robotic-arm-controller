@@ -7,6 +7,29 @@ const WS_URL =
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? '';
 
+function arraysEqual(a: number[], b: number[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function telemetryChanged(prev: ArmTelemetry | null, next: ArmTelemetry): boolean {
+  if (!prev) return true;
+  if (
+    prev.state !== next.state ||
+    prev.driver !== next.driver ||
+    prev.port !== next.port ||
+    prev.speed_dps !== next.speed_dps ||
+    prev.camera_available !== next.camera_available ||
+    prev.aux_connected !== next.aux_connected
+  ) {
+    return true;
+  }
+  return !arraysEqual(prev.angles, next.angles) || !arraysEqual(prev.targets, next.targets);
+}
+
 export function useArmSocket() {
   const [connected, setConnected] = useState(false);
   const [telemetry, setTelemetry] = useState<ArmTelemetry | null>(null);
@@ -38,17 +61,18 @@ export function useArmSocket() {
       wsRef.current = ws;
 
       ws.onopen = () => {
-        if (!active) return;
+        if (!active || wsRef.current !== ws) return;
         attempt = 0;
         setConnected(true);
         void refreshPorts();
       };
 
       ws.onmessage = (event: MessageEvent<string>) => {
+        if (!active || wsRef.current !== ws) return;
         try {
           const data = JSON.parse(event.data) as ArmTelemetry | StatusMessage;
           if (data.type === 'telemetry') {
-            setTelemetry(data);
+            setTelemetry((prev) => (telemetryChanged(prev, data) ? data : prev));
           } else if (data.type === 'status' || data.type === 'error') {
             setLastLog(data);
           }
@@ -58,7 +82,7 @@ export function useArmSocket() {
       };
 
       ws.onclose = () => {
-        if (!active) return;
+        if (!active || wsRef.current !== ws) return;
         setConnected(false);
         const delayMs = Math.min(5000, 500 * 2 ** attempt);
         attempt += 1;
@@ -76,16 +100,20 @@ export function useArmSocket() {
       active = false;
       if (reconnectTimerRef.current !== null) {
         window.clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
       }
       wsRef.current?.close();
+      wsRef.current = null;
     };
   }, [refreshPorts]);
 
-  const sendPayload = useCallback((payload: Record<string, unknown>) => {
+  const sendPayload = useCallback((payload: Record<string, unknown>): boolean => {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(payload));
+      return true;
     }
+    return false;
   }, []);
 
   const sendJoints = useCallback(
@@ -100,7 +128,9 @@ export function useArmSocket() {
   }, [sendPayload]);
 
   const sendEstop = useCallback(() => {
-    sendPayload({ type: 'estop' });
+    if (!sendPayload({ type: 'estop' })) {
+      setLastLog({ type: 'error', message: 'E-STOP failed: WebSocket is not connected' });
+    }
   }, [sendPayload]);
 
   const sendReset = useCallback(() => {

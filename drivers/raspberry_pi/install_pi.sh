@@ -9,9 +9,9 @@ echo "  Robotic Arm Edge Node — Raspberry Pi 3B+ Installer"
 echo "========================================================"
 echo
 
-echo "[1/3] Installing system packages (pigpio, picamera2, python3-venv)..."
+echo "[1/3] Installing system packages (pigpio, picamera2, python3-venv, curl)..."
 sudo apt-get update
-sudo apt-get install -y pigpio python3-pigpio python3-venv python3-pil
+sudo apt-get install -y pigpio python3-pigpio python3-venv python3-pil curl
 # Install Picamera2 if available on this Raspberry Pi OS release
 sudo apt-get install -y python3-picamera2 || echo "[WARN] python3-picamera2 not available; install opencv-python-headless for USB webcam."
 
@@ -19,7 +19,6 @@ echo "[2/3] Enabling and starting pigpiod daemon (hardware-timed DMA PWM)..."
 sudo mkdir -p /etc/systemd/system/pigpiod.service.d
 cat <<'EOF' | sudo tee /etc/systemd/system/pigpiod.service.d/fast-stop.conf >/dev/null
 [Service]
-KillSignal=SIGKILL
 TimeoutStopSec=3
 EOF
 sudo systemctl daemon-reload

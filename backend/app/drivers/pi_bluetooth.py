@@ -7,7 +7,7 @@ from typing import Any
 
 import serial
 
-from app.config import DEFAULT_JOINTS, settings
+from app.config import DEFAULT_JOINTS, JointConfig, settings
 from app.drivers.base import ArmDriver, CameraStreamProvider, clamp_angles, clamp_speed
 from app.drivers.serial_mega import encode_move_frame
 from app.models import ArmState, ArmTelemetry, DriverType
@@ -125,17 +125,17 @@ class PiBluetoothCameraProvider(CameraStreamProvider):
 
     async def stream_mjpeg(self) -> AsyncIterator[bytes]:
         self._active_viewers += 1
-        self._cancel_idle_stop()
-        if not self._stream_active and self._on_stream_toggle is not None:
-            self._stream_active = True
-            await self._on_stream_toggle(True)
-
-        has_fresh = (
-            self._latest_frame is not None
-            and (time.monotonic() - self._latest_frame_ts) <= 2.0
-        )
-        last_seq = -1 if has_fresh else self._frame_seq
         try:
+            self._cancel_idle_stop()
+            if not self._stream_active and self._on_stream_toggle is not None:
+                self._stream_active = True
+                await self._on_stream_toggle(True)
+
+            has_fresh = (
+                self._latest_frame is not None
+                and (time.monotonic() - self._latest_frame_ts) <= 2.0
+            )
+            last_seq = -1 if has_fresh else self._frame_seq
             while self._available:
                 if self._latest_frame is not None and self._frame_seq != last_seq:
                     last_seq = self._frame_seq
@@ -317,10 +317,12 @@ class PiBluetoothDriver(ArmDriver):
         flag = "1" if self._arm_pwm_enabled else "0"
         await self._send_raw(f"<AP:{flag}>\n".encode("ascii"))
 
-    async def sync_joint_config(self, joints: list) -> None:
+    async def sync_joint_config(self, joints: list[JointConfig]) -> None:
         if self._serial is None or not self._serial.is_open or self._state == "DISCONNECTED":
             return
+        limits_csv = ",".join(f"{float(j.min_angle):.1f},{float(j.max_angle):.1f}" for j in joints)
         flags = ",".join("1" if j.inverted else "0" for j in joints)
+        await self._send_raw(f"<L:{limits_csv}>\n".encode("ascii"))
         await self._send_raw(f"<I:{flags}>\n".encode("ascii"))
 
     async def sync_gate_config(self, gates: dict[str, Any]) -> None:
@@ -334,6 +336,8 @@ class PiBluetoothDriver(ArmDriver):
         await self._send_raw(f"<GC:{','.join(vals)}>\n".encode("ascii"))
 
     async def estop(self) -> None:
+        if self._serial is None or not self._serial.is_open or self._state == "DISCONNECTED":
+            raise RuntimeError(f"Bluetooth port {self._port} is disconnected; click Reconnect")
         self._state = "ESTOPPED"
         self._targets = list(self._angles)
         await self._send_raw(b"<E>\n")
@@ -369,10 +373,20 @@ class PiBluetoothDriver(ArmDriver):
                 if not chunk:
                     continue
                 buffer += chunk.decode("ascii", errors="ignore")
-                while "<" in buffer and ">" in buffer:
-                    start = buffer.index("<")
-                    end = buffer.index(">", start)
-                    frame = buffer[start + 1 : end]
+                while True:
+                    start = buffer.find("<")
+                    if start == -1:
+                        buffer = ""
+                        break
+                    if start > 0:
+                        buffer = buffer[start:]
+                    end = buffer.find(">", 1)
+                    if end == -1:
+                        max_len = 512 * 1024 if buffer.startswith("<IMG:") else 4096
+                        if len(buffer) > max_len:
+                            buffer = ""
+                        break
+                    frame = buffer[1:end]
                     buffer = buffer[end + 1 :]
                     self._handle_frame(frame)
             except asyncio.CancelledError:

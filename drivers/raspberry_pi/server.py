@@ -20,6 +20,8 @@ from servo_controller import PiServoController
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
+BT_ENABLED = os.environ.get("ARM_BT_ENABLED", "1") != "0"
+
 controller = PiServoController(enabled=os.environ.get("ARM_SERVOS_ENABLED", "1") != "0")
 conveyor = PiConveyorController()
 camera = PiCameraStreamer()
@@ -28,19 +30,23 @@ clients: set[WebSocket] = set()
 _broadcast_task: asyncio.Task[None] | None = None
 
 
+async def _send_with_timeout(ws: WebSocket, payload: str) -> None:
+    await asyncio.wait_for(ws.send_text(payload), timeout=1.0)
+
+
 async def _broadcast_loop() -> None:
     interval = 1.0 / TELEMETRY_HZ
     while True:
         if clients:
             payload = json.dumps(controller.get_telemetry(camera.is_available))
-            dead: list[WebSocket] = []
-            for ws in list(clients):
-                try:
-                    await ws.send_text(payload)
-                except Exception:
-                    dead.append(ws)
-            for ws in dead:
-                clients.discard(ws)
+            snapshot = list(clients)
+            results = await asyncio.gather(
+                *(_send_with_timeout(ws, payload) for ws in snapshot),
+                return_exceptions=True,
+            )
+            for ws, res in zip(snapshot, results):
+                if isinstance(res, Exception):
+                    clients.discard(ws)
         await asyncio.sleep(interval)
 
 
@@ -50,7 +56,7 @@ async def lifespan(_app: FastAPI):
     await controller.start()
     conveyor.start()
     camera.start()
-    if os.environ.get("ARM_BT_ENABLED", "1") != "0":
+    if BT_ENABLED:
         bt_server.start()
     _broadcast_task = asyncio.create_task(_broadcast_loop())
     try:
@@ -79,6 +85,7 @@ async def health() -> dict:
         "arm_pwm_enabled": controller.pwm_enabled,
         "camera_available": camera.is_available,
         "camera_backend": camera.backend_name,
+        "bluetooth_enabled": BT_ENABLED,
         "bluetooth_listening": bt_server.is_available,
         "bluetooth_client_connected": bt_server.client_connected,
         "pins": [
@@ -132,6 +139,7 @@ async def arm_ws(websocket: WebSocket) -> None:
                     conveyor.estop()
                 elif cmd == "reset":
                     controller.reset()
+                    conveyor.reset()
                 elif cmd == "set_belt":
                     conveyor.set_belt(
                         running=bool(msg.get("running", False)),
@@ -151,7 +159,10 @@ async def arm_ws(websocket: WebSocket) -> None:
                         json.dumps({"type": "error", "message": f"Unknown command: {cmd}"})
                     )
             except Exception as exc:
-                await websocket.send_text(json.dumps({"type": "error", "message": str(exc)}))
+                try:
+                    await websocket.send_text(json.dumps({"type": "error", "message": str(exc)}))
+                except Exception:
+                    break
     except WebSocketDisconnect:
         pass
     finally:

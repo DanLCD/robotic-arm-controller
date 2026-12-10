@@ -4,37 +4,55 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 import websockets
 from websockets.asyncio.client import ClientConnection
 
-from app.config import DEFAULT_JOINTS, settings
+from app.config import DEFAULT_JOINTS, JointConfig, settings
 from app.drivers.base import ArmDriver, CameraStreamProvider, clamp_angles, clamp_speed
 from app.models import ArmState, ArmTelemetry, DriverType
 
 logger = logging.getLogger(__name__)
 
+_MAX_UPSTREAM_MJPEG_BUFFER_BYTES = 4 * 1024 * 1024  # 4 MB cap
+
 
 def normalize_pi_urls(raw_url: str) -> tuple[str, str]:
     """Normalize user input like '192.168.1.50:8001' or 'http://...' into (http_base, ws_url)."""
-    cleaned = raw_url.strip().rstrip("/")
+    cleaned = raw_url.strip()
     if not cleaned:
         raise ValueError("Raspberry Pi URL cannot be empty")
+    if not cleaned.endswith("://"):
+        cleaned = cleaned.rstrip("/")
 
-    if cleaned.startswith("ws://"):
-        http_base = "http://" + cleaned[5:]
-    elif cleaned.startswith("wss://"):
-        http_base = "https://" + cleaned[6:]
-    elif cleaned.startswith("http://") or cleaned.startswith("https://"):
-        http_base = cleaned
+    if "://" in cleaned:
+        if cleaned.startswith("ws://"):
+            http_base = "http://" + cleaned[5:]
+        elif cleaned.startswith("wss://"):
+            http_base = "https://" + cleaned[6:]
+        elif cleaned.startswith("http://") or cleaned.startswith("https://"):
+            http_base = cleaned
+        else:
+            raise ValueError(f"Unsupported URL scheme in Raspberry Pi URL: {raw_url!r}")
     else:
         http_base = f"http://{cleaned}"
 
     if http_base.endswith("/ws/arm"):
         http_base = http_base[:-7]
 
-    ws_scheme = "wss://" if http_base.startswith("https://") else "ws://"
+    parsed = urlparse(http_base)
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError(f"Invalid URL scheme in Raspberry Pi URL: {raw_url!r}")
+    if not parsed.hostname:
+        raise ValueError(f"Missing host in Raspberry Pi URL: {raw_url!r}")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Invalid port in Raspberry Pi URL: {raw_url!r}") from exc
+
+    ws_scheme = "wss://" if parsed.scheme == "https" else "ws://"
     host_part = http_base.split("://", 1)[1]
     ws_url = f"{ws_scheme}{host_part}/ws/arm"
     return http_base, ws_url
@@ -116,7 +134,9 @@ class PiCameraStreamProvider(CameraStreamProvider):
             except asyncio.CancelledError:
                 pass
         self._latest_frame = None
+        self._latest_frame_ts = 0.0
         self._available = False
+        self._notify_waiters()
 
     def _ensure_upstream_started(self) -> None:
         self._cancel_idle_close()
@@ -134,6 +154,8 @@ class PiCameraStreamProvider(CameraStreamProvider):
                     self._upstream_task = None
             except asyncio.CancelledError:
                 return
+            finally:
+                self._idle_close_task = None
 
         self._idle_close_task = asyncio.create_task(_delayed_stop())
 
@@ -152,22 +174,25 @@ class PiCameraStreamProvider(CameraStreamProvider):
 
     async def _upstream_reader_loop(self) -> None:
         while self._available and (self._active_viewers > 0 or self._idle_close_task is not None):
-            buf = b""
+            buf = bytearray()
             try:
                 async for chunk in self._iter_upstream_bytes():
-                    buf += chunk
+                    buf.extend(chunk)
                     while True:
                         soi = buf.find(b"\xff\xd8")
                         if soi == -1:
-                            buf = b""
+                            buf.clear()
                             break
-                        eoi = buf.find(b"\xff\xd9", soi + 2)
+                        if soi > 0:
+                            del buf[:soi]
+                        eoi = buf.find(b"\xff\xd9", 2)
                         if eoi == -1:
-                            buf = buf[soi:]
+                            if len(buf) > _MAX_UPSTREAM_MJPEG_BUFFER_BYTES:
+                                buf.clear()
                             break
-                        self._latest_frame = buf[soi : eoi + 2]
+                        self._latest_frame = bytes(buf[: eoi + 2])
                         self._latest_frame_ts = time.monotonic()
-                        buf = buf[eoi + 2 :]
+                        del buf[: eoi + 2]
                         self._frame_seq += 1
                         self._notify_waiters()
                 # Brief pause before reconnecting if upstream closed cleanly
@@ -327,7 +352,7 @@ class PiEdgeDriver(ArmDriver):
             return
         await self._send_json({"type": "set_arm_pwm", "enabled": self._arm_pwm_enabled})
 
-    async def sync_joint_config(self, joints: list) -> None:
+    async def sync_joint_config(self, joints: list[JointConfig]) -> None:
         if self._ws is None or self._state == "DISCONNECTED":
             return
         await self._send_json(
@@ -344,6 +369,8 @@ class PiEdgeDriver(ArmDriver):
         await self._send_json({"type": "set_gate_config", "gates": serialized})
 
     async def estop(self) -> None:
+        if self._ws is None or self._state == "DISCONNECTED":
+            raise RuntimeError(f"Raspberry Pi ({self._http_base}) is disconnected; click Reconnect")
         self._state = "ESTOPPED"
         self._targets = list(self._angles)
         await self._send_json({"type": "estop"})
@@ -381,14 +408,19 @@ class PiEdgeDriver(ArmDriver):
                     data = json.loads(raw_msg)
                 except json.JSONDecodeError:
                     continue
+                if not isinstance(data, dict):
+                    continue
 
                 if data.get("type") == "telemetry":
                     angles = data.get("angles")
                     targets = data.get("targets")
-                    if isinstance(angles, list) and len(angles) == len(DEFAULT_JOINTS):
-                        self._angles = [float(a) for a in angles]
-                    if isinstance(targets, list) and len(targets) == len(DEFAULT_JOINTS):
-                        self._targets = [float(t) for t in targets]
+                    try:
+                        if isinstance(angles, list) and len(angles) == len(DEFAULT_JOINTS):
+                            self._angles = [float(a) for a in angles]
+                        if isinstance(targets, list) and len(targets) == len(DEFAULT_JOINTS):
+                            self._targets = [float(t) for t in targets]
+                    except (TypeError, ValueError):
+                        continue
                     state_str = data.get("state")
                     if state_str in ("READY", "MOVING", "ESTOPPED"):
                         self._state = state_str

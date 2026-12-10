@@ -2,6 +2,8 @@ import { getGripperOpenness } from '../kinematics/armModel';
 
 interface MechanicalClawProps {
   gripperAngle: number;
+  minAngle?: number;
+  maxAngle?: number;
 }
 
 const BLACK_ALUMINUM = '#1a1f29';
@@ -78,9 +80,13 @@ function ClawFinger({ side, crankAngle }: { side: -1 | 1; crankAngle: number }) 
   );
 }
 
-export function MechanicalClaw({ gripperAngle }: MechanicalClawProps) {
-  // 75° -> openness 1.0 (fully open), 180° -> openness 0.0 (fully closed)
-  const openness = getGripperOpenness(gripperAngle);
+export function MechanicalClaw({
+  gripperAngle,
+  minAngle = 75,
+  maxAngle = 180,
+}: MechanicalClawProps) {
+  // minAngle -> openness 1.0 (fully open), maxAngle -> openness 0.0 (fully closed)
+  const openness = getGripperOpenness(gripperAngle, minAngle, maxAngle);
   const crankAngle = 0.06 + openness * 0.78;
 
   return (

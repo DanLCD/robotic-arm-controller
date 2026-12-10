@@ -32,7 +32,7 @@ export interface ArmTelemetry {
 export interface StatusMessage {
   type: 'status' | 'error';
   message: string;
-  driver?: DriverType;
+  driver?: DriverType | null;
 }
 
 export interface SerialPortInfo {

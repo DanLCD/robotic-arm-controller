@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Home,
   Move3d,
@@ -56,6 +56,35 @@ function ArmMark() {
   );
 }
 
+function normalizePiAddress(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^(?:https?|wss?):\/\//i, '')
+    .replace(/\/+$/, '')
+    .toLowerCase();
+}
+
+function matchesPiEdgePort(activePort: string | null, piUrl: string): boolean {
+  if (!activePort) return false;
+  const target = normalizePiAddress(piUrl);
+  if (!target) return false;
+  return normalizePiAddress(activePort) === target;
+}
+
+function matchesHybridWifiPort(
+  activePort: string | null,
+  megaPort: string,
+  piUrl: string
+): boolean {
+  if (!activePort || !megaPort) return false;
+  const sepIdx = activePort.indexOf(' + ');
+  if (sepIdx === -1) return false;
+  const activeMega = activePort.slice(0, sepIdx).trim();
+  const activePi = activePort.slice(sepIdx + 3);
+  const targetPi = normalizePiAddress(piUrl);
+  return activeMega === megaPort && Boolean(targetPi) && normalizePiAddress(activePi) === targetPi;
+}
+
 export function TopBar({
   connected,
   state,
@@ -78,6 +107,10 @@ export function TopBar({
   const [selectedPort, setSelectedPort] = useState<string>(ports[0]?.device ?? '');
   const [selectedPiBtPort, setSelectedPiBtPort] = useState<string>(ports[1]?.device ?? '');
   const [selectedMode, setSelectedMode] = useState<DriverType>(driver);
+
+  useEffect(() => {
+    setSelectedMode(driver);
+  }, [driver]);
   const [piUrl, setPiUrl] = useState<string>(() => {
     try {
       return window.localStorage.getItem('arm_pi_url') ?? 'raspberrypi.local:8001';
@@ -137,7 +170,11 @@ export function TopBar({
 
         <span className="h-4 w-px bg-[rgba(237,237,237,0.08)]" />
 
-        <div className="flex items-center gap-2 text-xs text-[#a1a1a6]">
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center gap-2 text-xs text-[#a1a1a6]"
+        >
           <span
             className="h-2 w-2 rounded-full shrink-0"
             style={{ backgroundColor: statusDotColor }}
@@ -279,8 +316,7 @@ export function TopBar({
             />
             {(driver !== 'mega_pi_wifi' ||
               hybridNeedsReconnect ||
-              !activePort?.startsWith(`${effectivePort} + `) ||
-              !activePort?.includes(piUrl.trim())) && (
+              !matchesHybridWifiPort(activePort, effectivePort, piUrl)) && (
               <button
                 type="button"
                 onClick={() =>
@@ -388,7 +424,9 @@ export function TopBar({
               disabled={!connected}
               className="h-8 w-44 rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#141415] px-2 font-mono text-xs text-[#ededed] placeholder:text-[#85858b] transition-colors duration-150 hover:border-[rgba(237,237,237,0.16)] disabled:opacity-40"
             />
-            {(driver !== 'pi_edge' || state === 'DISCONNECTED' || !activePort?.includes(piUrl.trim())) && (
+            {(driver !== 'pi_edge' ||
+              state === 'DISCONNECTED' ||
+              !matchesPiEdgePort(activePort, piUrl)) && (
               <button
                 type="button"
                 onClick={() => onSwitchDriver('pi_edge', undefined, piUrl.trim())}
@@ -467,7 +505,7 @@ export function TopBar({
         <button
           type="button"
           onClick={onHome}
-          disabled={!connected || state === 'ESTOPPED'}
+          disabled={!connected || state === 'ESTOPPED' || state === 'DISCONNECTED'}
           className="inline-flex h-8 items-center gap-2 rounded-lg border border-[rgba(237,237,237,0.08)] bg-[#232325] px-3 text-xs font-medium text-[#ededed] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] transition-[background-color,transform] duration-150 hover:bg-[#2c2c30] active:scale-[0.98] disabled:opacity-40"
         >
           <Home size={16} strokeWidth={1.5} className="text-[#a1a1a6]" />

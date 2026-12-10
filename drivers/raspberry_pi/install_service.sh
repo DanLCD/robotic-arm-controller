@@ -27,11 +27,11 @@ Wants=network-online.target pigpiod.service bluetooth.service
 [Service]
 Type=simple
 User=$RUN_USER
-WorkingDirectory=$DIR
+WorkingDirectory="$DIR"
 Environment=PYTHONUNBUFFERED=1
 # Best-effort git pull on boot (10s timeout; '-' allows booting offline over Bluetooth)
-ExecStartPre=-/usr/bin/timeout 10 /usr/bin/git -C $REPO_DIR pull --ff-only
-ExecStart=$DIR/.venv/bin/uvicorn server:app --host 0.0.0.0 --port 8001
+ExecStartPre=-/usr/bin/timeout 10 /usr/bin/git -C "$REPO_DIR" pull --ff-only
+ExecStart="$DIR/.venv/bin/uvicorn" server:app --host 0.0.0.0 --port 8001
 Restart=always
 RestartSec=3
 TimeoutStopSec=5

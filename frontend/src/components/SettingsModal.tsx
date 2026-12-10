@@ -3,6 +3,7 @@ import { Crosshair, FlipHorizontal2, FlipVertical2, RotateCcw, X } from 'lucide-
 import type { JointConfig } from '../types/arm';
 import type { BottleColor, GateTimingConfig } from '../types/automation';
 import { ArmSlider } from './ArmSlider';
+import { MjpegImage } from './MjpegImage';
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? '';
 
@@ -44,10 +45,8 @@ export function SettingsModal({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedFlip, setSavedFlip] = useState<{ h: boolean; v: boolean }>({ h: false, v: false });
-  const [camNonce, setCamNonce] = useState<number>(() => Date.now());
 
   const roiBoxRef = useRef<HTMLDivElement | null>(null);
-  const camImgRef = useRef<HTMLImageElement | null>(null);
   const roiDragRef = useRef<{
     mode: 'move' | 'nw' | 'ne' | 'sw' | 'se';
     startX: number;
@@ -59,13 +58,18 @@ export function SettingsModal({
     if (!open) return;
     setError(null);
     setDirty(false);
-    setCamNonce(Date.now());
     let active = true;
     (async () => {
       try {
         const res = await fetch(`${API_BASE}/api/settings`);
-        if (res.ok && active) {
-          const data: SystemSettings = await res.json();
+        if (!active) return;
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({ detail: res.statusText }));
+          setError(String(body.detail ?? `Failed to load settings (${res.status})`));
+          return;
+        }
+        const data: SystemSettings = await res.json();
+        if (active) {
           setDraft({
             ...data,
             camera_roi:
@@ -86,15 +90,28 @@ export function SettingsModal({
     })();
     return () => {
       active = false;
-      if (camImgRef.current) {
-        camImgRef.current.src = '';
-      }
     };
   }, [open]);
 
-  // Interactive pointer drag/resize for the camera ROI bounding box
+  // Close on Escape
   useEffect(() => {
     if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
+  // Interactive pointer drag/resize for the camera ROI bounding box
+  useEffect(() => {
+    if (!open) {
+      roiDragRef.current = null;
+      return;
+    }
     const onPointerMove = (e: PointerEvent) => {
       const drag = roiDragRef.current;
       const box = roiBoxRef.current;
@@ -131,15 +148,18 @@ export function SettingsModal({
       setDraft((prev) => (prev ? { ...prev, camera_roi: rounded } : prev));
     };
 
-    const onPointerUp = () => {
+    const onPointerEnd = () => {
       roiDragRef.current = null;
     };
 
     window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointerup', onPointerEnd);
+    window.addEventListener('pointercancel', onPointerEnd);
     return () => {
+      roiDragRef.current = null;
       window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointerup', onPointerEnd);
+      window.removeEventListener('pointercancel', onPointerEnd);
     };
   }, [open]);
 
@@ -225,10 +245,17 @@ export function SettingsModal({
 
   const testGate = async (color: BottleColor, angle: number) => {
     setError(null);
+    if (!Number.isFinite(angle) || angle < 0 || angle > 180) {
+      setError('Gate test angle must be a valid number within 0°–180°');
+      return;
+    }
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 8000);
     try {
       const res = await fetch(`${API_BASE}/api/automation/gate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({ color, angle }),
       });
       if (!res.ok) {
@@ -236,12 +263,25 @@ export function SettingsModal({
         setError(String(detail.detail ?? 'Gate test failed'));
       }
     } catch (err) {
-      setError(String(err));
+      setError(
+        err instanceof DOMException && err.name === 'AbortError'
+          ? 'Gate test timed out — check backend connection'
+          : String(err)
+      );
+    } finally {
+      window.clearTimeout(timeoutId);
     }
   };
 
   const validateDraft = (s: SystemSettings): string | null => {
     for (const j of s.joints) {
+      if (
+        !Number.isFinite(j.min_angle) ||
+        !Number.isFinite(j.max_angle) ||
+        !Number.isFinite(j.home_angle)
+      ) {
+        return `J${j.id} (${j.name}): Angles must be valid numbers`;
+      }
       if (j.min_angle < 0 || j.max_angle > 180 || j.min_angle > j.max_angle) {
         return `J${j.id} (${j.name}): Min must be <= Max within 0°–180°`;
       }
@@ -251,12 +291,30 @@ export function SettingsModal({
     }
     for (const g of GATES) {
       const cfg = s.gates[g.key];
-      if (cfg.closed_angle < 0 || cfg.closed_angle > 180 || cfg.open_angle < 0 || cfg.open_angle > 180) {
+      if (
+        !Number.isFinite(cfg.closed_angle) ||
+        !Number.isFinite(cfg.open_angle) ||
+        cfg.closed_angle < 0 ||
+        cfg.closed_angle > 180 ||
+        cfg.open_angle < 0 ||
+        cfg.open_angle > 180
+      ) {
         return `${g.label}: Closed and Open angles must be within 0°–180°`;
       }
     }
-    if (s.belt_speed_hz < 100 || s.belt_speed_hz > 3000) {
+    if (!Number.isFinite(s.belt_speed_hz) || s.belt_speed_hz < 100 || s.belt_speed_hz > 3000) {
       return 'Default belt frequency must be between 100 Hz and 3000 Hz';
+    }
+    if (
+      !Array.isArray(s.camera_roi) ||
+      s.camera_roi.length !== 4 ||
+      !s.camera_roi.every((v) => Number.isFinite(v))
+    ) {
+      return 'Camera ROI must contain 4 valid coordinates';
+    }
+    const [x1, y1, x2, y2] = s.camera_roi;
+    if (x1 < 0 || y1 < 0 || x2 > 1 || y2 > 1 || x2 - x1 < 0.079 || y2 - y1 < 0.079) {
+      return 'Camera ROI must stay within 0%–100% with at least 8% width and height';
     }
     return null;
   };
@@ -327,15 +385,19 @@ export function SettingsModal({
         method: 'POST',
         signal: controller.signal,
       });
-      if (res.ok) {
-        const resetData: SystemSettings = await res.json();
-        setDraft(resetData);
-        setSavedFlip({
-          h: Boolean(resetData.camera_flip_h),
-          v: Boolean(resetData.camera_flip_v),
-        });
-        onSaved(resetData.joints);
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({ detail: `${res.status} ${res.statusText}` }));
+        setError(formatApiError(body.detail, `Reset failed (${res.status})`));
+        return;
       }
+      const resetData: SystemSettings = await res.json();
+      setDraft(resetData);
+      setDirty(false);
+      setSavedFlip({
+        h: Boolean(resetData.camera_flip_h),
+        v: Boolean(resetData.camera_flip_v),
+      });
+      onSaved(resetData.joints);
     } catch (err) {
       setError(
         err instanceof DOMException && err.name === 'AbortError'
@@ -355,10 +417,17 @@ export function SettingsModal({
         if (e.target === e.currentTarget && !dirty) onClose();
       }}
     >
-      <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[rgba(237,237,237,0.12)] bg-[#19191b] shadow-[0_20px_48px_rgba(0,0,0,0.6)]">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-modal-title"
+        className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[rgba(237,237,237,0.12)] bg-[#19191b] shadow-[0_20px_48px_rgba(0,0,0,0.6)]"
+      >
         {/* Header */}
         <div className="flex h-12 shrink-0 items-center justify-between border-b border-[rgba(237,237,237,0.08)] bg-[#141415] px-4">
-          <h2 className="text-sm font-medium text-[#ededed]">Hardware settings</h2>
+          <h2 id="settings-modal-title" className="text-sm font-medium text-[#ededed]">
+            Hardware settings
+          </h2>
           <button
             type="button"
             onClick={onClose}
@@ -675,9 +744,8 @@ export function SettingsModal({
                       className="relative mx-auto aspect-[4/3] w-full max-w-[440px] select-none overflow-hidden rounded-lg border border-[rgba(237,237,237,0.12)] bg-[#0f0f10]"
                     >
                       {cameraAvailable ? (
-                        <img
-                          ref={camImgRef}
-                          src={`/api/camera/stream?t=${camNonce}`}
+                        <MjpegImage
+                          src={`${API_BASE}/api/camera/stream`}
                           alt="Camera sensor preview"
                           draggable={false}
                           style={{

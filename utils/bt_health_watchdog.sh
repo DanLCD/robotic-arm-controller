@@ -18,6 +18,29 @@ log() {
   echo "[$(date '+%Y-%m-%d %H:%M:%S')] [bt-watchdog] $*"
 }
 
+fetch_health_json() {
+  if command -v curl >/dev/null 2>&1; then
+    curl -sf --max-time 3 "$EDGE_HEALTH_URL" 2>/dev/null || true
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import sys, urllib.request
+try:
+    with urllib.request.urlopen(sys.argv[1], timeout=3) as resp:
+        sys.stdout.write(resp.read().decode("utf-8", errors="ignore"))
+except Exception:
+    pass
+' "$EDGE_HEALTH_URL" 2>/dev/null || true
+  else
+    true
+  fi
+}
+
+ensure_spp_sdp_record() {
+  if ! sdptool browse local 2>/dev/null | grep -qiE "Serial Port|0x1101"; then
+    sdptool add --channel=1 SP 2>/dev/null || true
+  fi
+  chmod 666 /var/run/sdp 2>/dev/null || true
+}
+
 recover_bluetooth_stack() {
   local reason="$1"
   log "Recovering Bluetooth stack (reason: $reason)..."
@@ -31,8 +54,7 @@ recover_bluetooth_stack() {
   hciconfig hci0 up 2>/dev/null || true
   sleep 1
 
-  sdptool add --channel=1 SP 2>/dev/null || true
-  chmod 666 /var/run/sdp 2>/dev/null || true
+  ensure_spp_sdp_record
 
   if systemctl list-unit-files | grep -q '^bt-pin-agent.service'; then
     systemctl restart bt-pin-agent.service 2>/dev/null || true
@@ -68,13 +90,14 @@ while true; do
   # 3. Check Serial Port Profile (SPP / 0x1101) SDP registration
   if ! sdptool browse local 2>/dev/null | grep -qiE "Serial Port|0x1101"; then
     log "SPP (0x1101) SDP record missing; re-registering channel 1..."
-    sdptool add --channel=1 SP 2>/dev/null || true
-    chmod 666 /var/run/sdp 2>/dev/null || true
+    ensure_spp_sdp_record
   fi
 
   # 4. Check robotic-arm-edge /health reports bluetooth_listening: true
-  health_json="$(curl -sf --max-time 3 "$EDGE_HEALTH_URL" 2>/dev/null || true)"
-  if echo "$health_json" | grep -q '"bluetooth_listening":true'; then
+  health_json="$(fetch_health_json)"
+  if echo "$health_json" | grep -qE '"bluetooth_enabled"[[:space:]]*:[[:space:]]*false'; then
+    edge_fail_count=0
+  elif echo "$health_json" | grep -qE '"bluetooth_listening"[[:space:]]*:[[:space:]]*true'; then
     if [ "$edge_fail_count" -gt 0 ]; then
       log "$EDGE_SERVICE Bluetooth listener healthy again."
     fi

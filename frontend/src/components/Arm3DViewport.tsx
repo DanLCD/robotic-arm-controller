@@ -109,7 +109,17 @@ function AluminumUBracket({ length, width = 0.42 }: { length: number; width?: nu
   );
 }
 
-function RealisticArmModel({ angles, state }: { angles: number[]; state: ArmState }) {
+function RealisticArmModel({
+  angles,
+  state,
+  gripperMin,
+  gripperMax,
+}: {
+  angles: number[];
+  state: ArmState;
+  gripperMin: number;
+  gripperMax: number;
+}) {
   const { j0, j1, j2, j3, j4 } = servoToRadians(angles);
   const gripperAngle = angles[5] ?? 90;
 
@@ -228,7 +238,11 @@ function RealisticArmModel({ angles, state }: { angles: number[]; state: ArmStat
 
               {/* J4: Wrist Roll + J5: Geared 4-Bar Mechanical Claw */}
               <group position={[0, 0.58, 0]} rotation={[0, j4, 0]}>
-                <MechanicalClaw gripperAngle={gripperAngle} />
+                <MechanicalClaw
+                  gripperAngle={gripperAngle}
+                  minAngle={gripperMin}
+                  maxAngle={gripperMax}
+                />
               </group>
             </group>
           </group>
@@ -277,6 +291,20 @@ function SpatialGizmoLayer({
     }
   }, [fk, activeAnchor, handleObj]);
 
+  // Reset drag state if arm becomes locked or gizmo unmounts so OrbitControls never stays locked
+  useEffect(() => {
+    if (locked && isDraggingRef.current) {
+      isDraggingRef.current = false;
+      latestSolutionRef.current = null;
+      onDraggingChange(false);
+    }
+    return () => {
+      isDraggingRef.current = false;
+      latestSolutionRef.current = null;
+      onDraggingChange(false);
+    };
+  }, [locked, onDraggingChange]);
+
   return (
     <group>
       {/* Clickable glowing anchor spheres on Elbow, Wrist, and Claw Tip */}
@@ -287,12 +315,13 @@ function SpatialGizmoLayer({
           <mesh
             key={item.id}
             position={[pos.x, pos.y, pos.z]}
+            scale={isActive ? 1.37 : 1}
             onClick={(e) => {
               e.stopPropagation();
               onSelectAnchor(item.id);
             }}
           >
-            <sphereGeometry args={[isActive ? 0.13 : 0.095, 20, 20]} />
+            <sphereGeometry args={[0.095, 20, 20]} />
             <meshStandardMaterial
               color={item.color}
               emissive={item.color}
@@ -305,7 +334,7 @@ function SpatialGizmoLayer({
       })}
 
       {/* Draggable TransformControls handle */}
-      <group ref={setHandleObj} position={[fk[activeAnchor].x, fk[activeAnchor].y, fk[activeAnchor].z]} />
+      <group ref={setHandleObj} />
 
       {!locked && handleObj && (
         <TransformControls
@@ -457,7 +486,12 @@ export function Arm3DViewport({
         <pointLight position={[-4, 4, -3]} intensity={0.55} color="#ededed" />
         <pointLight position={[3, 2, -4]} intensity={0.4} color="#e5a93c" />
 
-        <RealisticArmModel angles={angles} state={state} />
+        <RealisticArmModel
+          angles={angles}
+          state={state}
+          gripperMin={joints[5]?.min_angle ?? 75}
+          gripperMax={joints[5]?.max_angle ?? 180}
+        />
 
         {controlMode === 'spatial' && (
           <SpatialGizmoLayer

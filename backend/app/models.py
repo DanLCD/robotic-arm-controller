@@ -1,5 +1,7 @@
-from typing import Literal
+from typing import Annotated, Literal
 from pydantic import BaseModel, Field
+
+FiniteFloat = Annotated[float, Field(allow_inf_nan=False)]
 
 ArmState = Literal["DISCONNECTED", "READY", "MOVING", "ESTOPPED"]
 DriverType = Literal["mock", "serial", "pi_edge", "pi_bluetooth", "mega_pi_wifi", "mega_pi_bt"]
@@ -32,8 +34,8 @@ class SerialPortInfo(BaseModel):
 
 class SetJointsCommand(BaseModel):
     type: Literal["set_joints"]
-    angles: list[float] = Field(..., min_length=6, max_length=6)
-    speed_dps: float = Field(default=45.0, ge=5.0, le=180.0)
+    angles: list[FiniteFloat] = Field(..., min_length=6, max_length=6)
+    speed_dps: float = Field(default=45.0, gt=0.0, le=360.0, allow_inf_nan=False)
 
 
 class HomeCommand(BaseModel):

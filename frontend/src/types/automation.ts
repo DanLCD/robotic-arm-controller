@@ -1,3 +1,5 @@
+import type { JointConfig } from './arm';
+
 export type AutomationMode = 'sorting' | 'arm_pick';
 export type BottleColor = 'red' | 'blue' | 'yellow';
 export type PoseColorFilter = 'all' | BottleColor;
@@ -17,15 +19,6 @@ export interface GateTimingConfig {
   open_angle: number;
 }
 
-export interface ArmPickPoses {
-  pick_approach: number[];
-  pick_grasp: number[];
-  safe_lift: number[];
-  drop_red: number[];
-  drop_blue: number[];
-  drop_yellow: number[];
-}
-
 export interface AutomationConfig {
   mode: AutomationMode;
   belt_speed_hz: number;
@@ -37,13 +30,11 @@ export interface AutomationConfig {
   confirm_frames: number;
   pick_align_delay_s: number;
   arm_speed_dps: number;
-  grasp_angle: number;
-  release_angle: number;
   gates: Record<BottleColor, GateTimingConfig>;
-  arm_poses: ArmPickPoses;
   arm_home_pose?: number[];
   arm_sequence?: ArmPoseStep[];
   hsv_ranges?: Record<BottleColor, number[][][]>;
+  joints?: JointConfig[];
 }
 
 export interface AutomationState {
@@ -56,5 +47,6 @@ export interface AutomationState {
   belt_speed_hz: number;
   belt_direction: number;
   gates: Record<BottleColor, number>;
+  arm_queue_length?: number;
   config: AutomationConfig;
 }
