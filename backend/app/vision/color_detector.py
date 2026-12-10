@@ -165,6 +165,7 @@ class BottleColorDetector:
         roi: tuple[float, float, float, float] = (0.25, 0.20, 0.75, 0.80),
         min_area_pct: float = 4.0,
         confirm_frames: int = 4,
+        release_frames: int = 2,
         hsv_ranges: dict[BottleColor, HsvRangeList] | None = None,
         flip_h: bool = False,
         flip_v: bool = False,
@@ -173,6 +174,7 @@ class BottleColorDetector:
         self.roi = tuple(float(v) for v in roi)  # type: ignore[assignment]
         self.min_area_pct = min_area_pct
         self.confirm_frames = confirm_frames
+        self.release_frames = max(1, min(20, int(release_frames)))
         self.flip_h = bool(flip_h)
         self.flip_v = bool(flip_v)
         self.hsv_ranges: dict[BottleColor, HsvRangeList] = _clone_hsv_ranges(
@@ -199,6 +201,7 @@ class BottleColorDetector:
         roi: tuple[float, float, float, float] | None = None,
         min_area_pct: float | None = None,
         confirm_frames: int | None = None,
+        release_frames: int | None = None,
         hsv_ranges: dict[BottleColor, HsvRangeList] | None = None,
         flip_h: bool | None = None,
         flip_v: bool | None = None,
@@ -210,6 +213,8 @@ class BottleColorDetector:
                 self.min_area_pct = max(0.5, min(50.0, float(min_area_pct)))
             if confirm_frames is not None:
                 self.confirm_frames = max(1, min(30, int(confirm_frames)))
+            if release_frames is not None:
+                self.release_frames = max(1, min(20, int(release_frames)))
             if hsv_ranges is not None:
                 cloned = _clone_hsv_ranges(hsv_ranges)
                 self.hsv_ranges = cloned
@@ -225,6 +230,7 @@ class BottleColorDetector:
         tuple[float, float, float, float],
         float,
         int,
+        int,
         dict[BottleColor, list[tuple[np.ndarray, np.ndarray]]],
         bool,
         bool,
@@ -234,6 +240,7 @@ class BottleColorDetector:
                 self.roi,
                 self.min_area_pct,
                 self.confirm_frames,
+                self.release_frames,
                 self._compiled_hsv,
                 self.flip_h,
                 self.flip_v,
@@ -260,6 +267,7 @@ class BottleColorDetector:
         roi: tuple[float, float, float, float],
         min_area_pct: float,
         confirm_frames: int,
+        release_frames: int,
         compiled_hsv: dict[BottleColor, list[tuple[np.ndarray, np.ndarray]]],
         update_state: bool = True,
         return_mask_color: BottleColor | None = None,
@@ -315,7 +323,7 @@ class BottleColorDetector:
                     self._candidate = None
                     self._streak = 0
                     self._empty_streak += 1
-                    if self._empty_streak >= 3:
+                    if self._empty_streak >= release_frames:
                         self._latched_color = None
                 else:
                     self._empty_streak = 0
@@ -346,12 +354,13 @@ class BottleColorDetector:
         update_state: bool = True,
         return_mask_color: BottleColor | None = None,
     ) -> DetectionResult:
-        roi, min_area_pct, confirm_frames, compiled_hsv, _, _ = self._snapshot_params()
+        roi, min_area_pct, confirm_frames, release_frames, compiled_hsv, _, _ = self._snapshot_params()
         res, _ = self._detect_bgr_with_snapshot(
             frame_bgr,
             roi=roi,
             min_area_pct=min_area_pct,
             confirm_frames=confirm_frames,
+            release_frames=release_frames,
             compiled_hsv=compiled_hsv,
             update_state=update_state,
             return_mask_color=return_mask_color,
@@ -360,7 +369,7 @@ class BottleColorDetector:
 
     def detect_jpeg(self, jpeg_bytes: bytes) -> DetectionResult:
         """Decode, apply configured flips, and run stateful bottle detection (no overlay drawing)."""
-        roi, min_area_pct, confirm_frames, compiled_hsv, flip_h, flip_v = self._snapshot_params()
+        roi, min_area_pct, confirm_frames, release_frames, compiled_hsv, flip_h, flip_v = self._snapshot_params()
         arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
         frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
         if frame is None:
@@ -371,6 +380,7 @@ class BottleColorDetector:
             roi=roi,
             min_area_pct=min_area_pct,
             confirm_frames=confirm_frames,
+            release_frames=release_frames,
             compiled_hsv=compiled_hsv,
             update_state=True,
         )
@@ -384,7 +394,7 @@ class BottleColorDetector:
         *,
         update_state: bool = True,
     ) -> tuple[bytes, DetectionResult]:
-        roi, min_area_pct, confirm_frames, compiled_hsv, flip_h, flip_v = self._snapshot_params()
+        roi, min_area_pct, confirm_frames, release_frames, compiled_hsv, flip_h, flip_v = self._snapshot_params()
         arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
         frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
         if frame is None:
@@ -396,6 +406,7 @@ class BottleColorDetector:
             roi=roi,
             min_area_pct=min_area_pct,
             confirm_frames=confirm_frames,
+            release_frames=release_frames,
             compiled_hsv=compiled_hsv,
             update_state=update_state,
             return_mask_color=mask_color,

@@ -42,6 +42,7 @@ class AutomationEngine:
             roi=tuple(self.config.roi),  # type: ignore[arg-type]
             min_area_pct=self.config.min_area_pct,
             confirm_frames=self.config.confirm_frames,
+            release_frames=self.config.release_frames,
             hsv_ranges=self.config.hsv_ranges,
             flip_h=self.config.camera_flip_h,
             flip_v=self.config.camera_flip_v,
@@ -88,6 +89,7 @@ class AutomationEngine:
             roi=tuple(new_cfg.roi),  # type: ignore[arg-type]
             min_area_pct=new_cfg.min_area_pct,
             confirm_frames=new_cfg.confirm_frames,
+            release_frames=new_cfg.release_frames,
             hsv_ranges=new_cfg.hsv_ranges,
             flip_h=new_cfg.camera_flip_h,
             flip_v=new_cfg.camera_flip_v,

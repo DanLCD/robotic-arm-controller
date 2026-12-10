@@ -80,6 +80,7 @@ class AutomationConfig(BaseModel):
     camera_flip_v: bool = False
     min_area_pct: float = Field(default=4.0, ge=0.5, le=50.0, allow_inf_nan=False)
     confirm_frames: int = Field(default=4, ge=1, le=20)
+    release_frames: int = Field(default=2, ge=1, le=20)
     pick_align_delay_s: float = Field(default=0.3, ge=0.0, le=30.0, allow_inf_nan=False)
     arm_speed_dps: float = Field(default=60.0, ge=10.0, le=180.0, allow_inf_nan=False)
     gates: dict[BottleColor, GateTimingConfig] = Field(

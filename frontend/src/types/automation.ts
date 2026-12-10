@@ -28,6 +28,7 @@ export interface AutomationConfig {
   camera_flip_v?: boolean;
   min_area_pct: number;
   confirm_frames: number;
+  release_frames?: number;
   pick_align_delay_s: number;
   arm_speed_dps: number;
   gates: Record<BottleColor, GateTimingConfig>;

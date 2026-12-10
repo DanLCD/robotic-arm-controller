@@ -580,7 +580,7 @@ export function ColorCalibrationModal({
                     />
                   </label>
                   <label className="flex items-center justify-between gap-1 text-[#85858b]">
-                    Frames
+                    Confirm
                     <input
                       type="number"
                       min={1}
@@ -593,6 +593,25 @@ export function ColorCalibrationModal({
                           setConfig({ ...config, confirm_frames: Math.max(1, Math.min(20, v)) });
                         }
                       }}
+                      title="Consecutive frames needed to confirm a bottle"
+                      className="h-7 w-16 rounded border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-2 text-right font-mono tabular-nums text-[#ededed]"
+                    />
+                  </label>
+                  <label className="col-span-2 flex items-center justify-between gap-1 text-[#85858b]">
+                    Release frames (same-color re-arm)
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      step={1}
+                      value={config.release_frames ?? 2}
+                      onChange={(e) => {
+                        const v = parseInt(e.target.value, 10);
+                        if (!Number.isNaN(v)) {
+                          setConfig({ ...config, release_frames: Math.max(1, Math.min(20, v)) });
+                        }
+                      }}
+                      title="Empty frames before the same color can trigger again"
                       className="h-7 w-16 rounded border border-[rgba(237,237,237,0.08)] bg-[#19191b] px-2 text-right font-mono tabular-nums text-[#ededed]"
                     />
                   </label>
